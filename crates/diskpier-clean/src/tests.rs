@@ -434,6 +434,38 @@ fn a_folder_swapped_at_the_last_moment_is_put_back() {
     }
 }
 
+/// Notes go back to where they were, even if something swaps folders for links meanwhile.
+#[test]
+fn nothing_goes_back_through_a_link() {
+    let (h, target) = Home::project();
+    let elsewhere = h.0.join("elsewhere");
+    fs::create_dir_all(elsewhere.join("target")).unwrap();
+    // The project can't be renamed while things go back.
+    let mut refused = 0;
+    let done = h.meddle(&target, Step::Returning, || {
+        refused += u32::from(fs::rename(h.at(""), h.0.join("old")).is_err());
+        Ok(())
+    });
+    assert!(refused > 0 && done.is_ok(), "{refused} {done:?}");
+    assert_eq!(fs::read(target.join("notes.txt")).unwrap(), b"my notes");
+
+    // A link where the build folder was.
+    let (h, target) = Home::project();
+    let elsewhere = h.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let done = h.meddle(&target, Step::Moved, || {
+        h.link(&target, &elsewhere);
+        Ok(())
+    });
+    assert!(done.is_err(), "{done:?}");
+    assert!(tree(&elsewhere).is_empty());
+    // Not even an empty folder is made there.
+    assert!(give_back(&h.at("notes"), &target.join(r"a\b.txt")).is_err());
+    assert!(tree(&elsewhere).is_empty());
+    let kept = h.at("target (kept 1)");
+    assert_eq!(fs::read(kept.join("notes.txt")).unwrap(), b"my notes");
+}
+
 #[test]
 fn something_saved_at_the_last_moment_is_kept() {
     let (h, target) = Home::project();

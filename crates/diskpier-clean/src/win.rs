@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsString,
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io,
     mem::size_of,
     os::windows::{
@@ -17,10 +17,14 @@ use diskpier_core::verbatim;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
+    Security::{
+        GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
+        TokenElevationTypeFull,
+    },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        FILE_ID_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     },
     System::{
         Diagnostics::Debug::ReadProcessMemory,
@@ -29,8 +33,8 @@ use windows_sys::Win32::{
             TH32CS_SNAPPROCESS,
         },
         Threading::{
-            OpenProcess, PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-            PROCESS_VM_READ, QueryFullProcessImageNameW,
+            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
         },
     },
 };
@@ -84,6 +88,51 @@ pub fn identity(path: &Path) -> io::Result<Identity> {
         drive: info.VolumeSerialNumber,
         id: info.FileId.Identifier,
     })
+}
+
+/// Opens a folder so that it stays where it is until the file is dropped. Windows
+/// renames no folder that has something open in it, so the ones above it stay too.
+/// Fails if the path leads through a link.
+pub fn hold(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(verbatim(path))?;
+    let real = fs::canonicalize(verbatim(path))?;
+    if !real
+        .as_os_str()
+        .eq_ignore_ascii_case(verbatim(path).as_os_str())
+    {
+        return Err(io::Error::other(format!(
+            "{} now leads somewhere else",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
+/// Whether someone chose "Run as administrator". `false` where Windows has no such
+/// choice, because User Account Control is off.
+pub fn is_administrator() -> bool {
+    // SAFETY: the token is checked before use and closed by `Handle`, and `kind` is as
+    // large as the size given.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let token = Handle(token);
+        let (mut kind, mut length): (TOKEN_ELEVATION_TYPE, u32) = (0, 0);
+        let ok = GetTokenInformation(
+            token.0,
+            TokenElevationType,
+            (&raw mut kind).cast(),
+            size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+            &mut length,
+        );
+        ok != 0 && kind == TokenElevationTypeFull
+    }
 }
 
 /// Moves a file or folder on the same drive. Never replaces anything, and never

@@ -19,6 +19,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "start_with_windows",
         "project_page",
     ]);
+    // Windows looks for its own libraries only in its own folder, so a file with such a
+    // name beside DiskPier is not loaded.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())
 }

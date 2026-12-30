@@ -6,13 +6,15 @@ I checked and what I haven't.
 ## Automated checks
 
 CI on Windows runs rustfmt, Clippy with warnings denied, the Rust tests, the tests for the Ask
-page, the documentation link check and the writing style check. It runs on every push and pull
+page, the documentation link check and the writing style check. It also looks for known
+vulnerabilities in the libraries. It runs on every push and pull
 request to `main`.
 
 The Rust tests make small projects in a temporary folder and clear them. They cover:
 
 - the person's own files inside `target`, `node_modules` and `.next`, which have to stay;
-- links that lead out of a folder, files with two names and read-only files;
+- links that lead out of a folder, or are swapped in while files go back;
+-  files with two names and read-only files;
 - folders that are open, being built, changed a moment ago or used by a running program;
 - a crash at each step, then putting the folder back or finishing;
 - labels for each kind of folder, and what happens when one sign is missing;
@@ -45,6 +47,7 @@ I also cleared build folders of my own projects once with an earlier build. The 
 - A full drive, a ReFS drive and files that are only in OneDrive's cloud.
 - Clearing on a drive other than `C:`.
 - Narrator or another screen reader. I checked names, order and focus in the page itself.
+- Starting DiskPier as administrator. It should refuse to clear then.
 - Windows 10, and PCs other than mine.
 - Folders used by a program that runs as administrator. DiskPier can't see all of what such a
   program uses.

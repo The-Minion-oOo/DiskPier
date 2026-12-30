@@ -1,0 +1,8 @@
+# For the advisories check in CI. DiskPier only runs on Windows, so libraries that only
+# other systems use don't count.
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+# A library that is only no longer maintained matters if DiskPier uses it itself.
+unmaintained = "workspace"

@@ -14,7 +14,8 @@ There's no npm project or frontend build.
 
 ## Checks
 
-Run these from the repository root. CI runs the same ones.
+Run these from the repository root. CI runs the same ones, and also looks for
+known vulnerabilities in the libraries with `cargo deny check advisories`.
 
 ```powershell
 cargo fmt --all -- --check
@@ -29,11 +30,12 @@ node tools/check-style.mjs
 
 ```powershell
 cargo tauri dev
-cargo tauri build
+node tools/build-release.mjs
 ```
 
-The build writes `target\release\diskpier.exe` and an installer in
-`target\release\bundle\nsis`. Neither is signed.
+The second one runs `cargo tauri build` and keeps your folder names out of the program. It
+writes `target\release\diskpier.exe` and an installer in `target\release\bundle\nsis`.
+Neither is signed.
 
 ## Try it with made-up data
 

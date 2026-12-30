@@ -14,7 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use diskpier_clean::{Preview, Skip, Store, Unfinished, preview};
+use diskpier_clean::{Preview, Skip, Store, Unfinished, is_administrator, preview};
 use diskpier_core::Places;
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,7 @@ pub struct Clearing {
     store: Mutex<Result<Store, String>>,
     checked: Mutex<Option<Checked>>,
     left: Mutex<Vec<Unfinished>>,
+    lost: Mutex<Vec<PathBuf>>,
     stop: AtomicBool,
     /// DiskPier is about to end, so no more folders are begun.
     ended: AtomicBool,
@@ -74,7 +75,7 @@ struct LeftJob {
     deleting: bool,
 }
 
-/// One line of the clean-up history.
+/// One line of the clearing history.
 #[derive(Serialize, Deserialize)]
 pub struct Entry {
     at: u64,
@@ -101,15 +102,22 @@ impl Clearing {
     pub fn new(data: &Path) -> Self {
         let folder = data.join("clearing");
         let practice = env::var_os(PRACTICE).is_some();
-        let store = if practice {
-            Store::practice(folder)
+        let store = if is_administrator() {
+            // Programs with fewer rights could then steer what is moved and deleted.
+            Err(
+                "DiskPier doesn't clear anything as administrator. Quit it and start it normally."
+                    .into(),
+            )
+        } else if practice {
+            Store::practice(folder).map_err(|e| format!("Clearing isn't available: {e}."))
         } else {
-            Store::new(folder)
+            Store::new(folder).map_err(|e| format!("Clearing isn't available: {e}."))
         };
         Self {
-            store: Mutex::new(store.map_err(|e| format!("Clearing isn't available: {e}."))),
+            store: Mutex::new(store),
             checked: Mutex::new(None),
             left: Mutex::new(Vec::new()),
+            lost: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             practice,
@@ -244,12 +252,18 @@ impl Clearing {
             path: j.path.clone(),
             deleting: j.deleting,
         });
+        *self.lost.lock().unwrap() = found.lost.clone();
         let left = Left {
             jobs: jobs.collect(),
             lost: found.lost,
         };
         *self.left.lock().unwrap() = found.jobs;
         Ok(left)
+    }
+
+    /// A folder without a note, by its place in that list.
+    pub fn lost(&self, n: usize) -> Option<PathBuf> {
+        self.lost.lock().unwrap().get(n).cloned()
     }
 
     /// Finishes everything on that list, or puts back what still can be.
