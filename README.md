@@ -171,6 +171,7 @@ uses the same tool.
 | [Privacy](PRIVACY.md) | [Architecture](docs/ARCHITECTURE.md) | [Contributing](CONTRIBUTING.md) |
 | [Changelog](CHANGELOG.md) | [Performance](docs/PERFORMANCE.md) | [Roadmap](docs/ROADMAP.md) |
 | [Report a vulnerability](SECURITY.md) | [Validation](docs/VALIDATION.md) | [Third-party notices](THIRD_PARTY_NOTICES.md) |
+| | | [Logo and marketing pictures](docs/LOGO.md) |
 
 Every picture shows the app's own pages with made-up projects. The notification is drawn.
 
