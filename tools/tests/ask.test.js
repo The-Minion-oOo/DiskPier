@@ -1,0 +1,93 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { understand } = require("../../src-tauri/ui/ask.js");
+
+const NAMES = ["Weather App", "Weather App Rust", "photo-tools", "notes (in Documents)", "notes (in Work)", "Temporary files", "Windows and programs", "npm download cache", "Agent chat history"];
+const check = (kind, question, extra = {}, all = NAMES) => test(question, () => {
+  const got = understand(question, all);
+  assert.equal(got.kind, kind);
+  for (const [key, value] of Object.entries(extra)) assert.deepEqual(got[key], value, key);
+});
+
+check("full", "When will my drive be full?");
+check("full", "how long until C: runs out");
+check("full", "How many days are left?");
+check("grew", "What grew today?", { period: 0 });
+check("grew", "what grew this week", { period: 2 });
+check("grew", "What's new since my last scan?", { period: 1 });
+check("grew", "what filled my drive");
+check("grew", "why did Weather App grow so much?", { names: ["Weather App"] });
+check("grew", "how much did photo-tools grow today", { names: ["photo-tools"], period: 0 });
+check("clear", "What can I clear?");
+check("clear", "what is safe to delete");
+check("clear", "How do I free up space?");
+check("clear", "what can be rebuilt");
+check("safe", "Can I delete Weather App Rust?", { names: ["Weather App Rust"] });
+check("safe", "is it safe to remove photo-tools", { names: ["photo-tools"] });
+check("safe", "can i clear notes", { names: ["notes (in Documents)", "notes (in Work)"] });
+check("safe", "Is node_modules safe to delete?", { names: [], thing: "node_modules" });
+check("safe", "can I delete the temporary files?", { names: ["Temporary files"] });
+check("biggest", "What is taking up the most space?");
+check("biggest", "biggest projects");
+check("biggest", "Why is my drive full?");
+check("size", "How big is Weather App?", { names: ["Weather App"] });
+check("size", "weather app", { names: ["Weather App"] });
+check("size", "how much space does photo-tools use", { names: ["photo-tools"] });
+check("size", "where is node_modules", { thing: "node_modules" });
+check("size", "node_modules", { thing: "node_modules" });
+check("free", "How much space is left?");
+check("free", "free space");
+check("agent", "What did Codex make?", { agent: "Codex" });
+check("agent", "show folders made by Claude", { agent: "Claude Code" });
+check("hidden", "What can't you see?");
+check("hidden", "show me the hidden space");
+check("cleared", "What have I cleared so far?");
+check("cleared", "clean-up history");
+check("busiest", "Which day was the busiest?");
+check("unknown", "What is the weather in Chicago?".replace("weather", "news"));
+check("unknown", "hello");
+
+check("free", "how much free space have I got");
+check("free", "how much free space have I left");
+check("safe", "can I delete my chat history", { names: ["Agent chat history"] });
+check("cleared", "show my clean-up history");
+check("cleared", "how much have I freed");
+check("scan", "when did I last scan");
+check("scan", "how long since the last scan");
+check("scan", "how many files");
+check("agent", "What did Codex build", { agent: "Codex" });
+check("agent", "claude worktrees", { agent: "Claude Code" });
+check("biggest", "where did my space go");
+check("clearing", "can I undo a clear");
+check("clearing", "does it use the Recycle Bin");
+check("clearing", "how does clearing work");
+check("labels", "what does keep mean");
+check("labels", "what should I keep");
+check("labels", "what is rebuildable");
+check("full", "is my drive full");
+check("full", "will it fill up");
+check("safe", "can I clear node_modules", { thing: "node_modules" });
+check("safe", "is target safe to delete", { names: [], thing: "target" });
+check("size", "target", { thing: "target" });
+check("size", "weather", { names: ["Weather App"].concat("Weather App Rust") });
+check("size", "C:\\Users\\sam\\Code\\chess\\target", { thing: "target", path: "c:\\users\\sam\\code\\chess\\target", names: [] });
+check("safe", "Can I delete C:\\Code\\my-app\\build?", { thing: "build", path: "c:\\code\\my-app\\build" });
+
+// Projects with everyday names must not take over other questions.
+const EVERYDAY = ["app", "safe", "build", "weather-app", "npm download cache", "code"];
+check("biggest", "which app uses the most space", { names: [] }, EVERYDAY);
+check("biggest", "what is the biggest app", { names: [] }, EVERYDAY);
+check("size", "weather app", { names: ["weather-app"] }, EVERYDAY);
+check("grew", "what grew in the weather app", { names: ["weather-app"] }, EVERYDAY);
+check("safe", "is target safe to delete ", { names: [], thing: "target" }, EVERYDAY);
+check("safe", "is it safe to clear the npm cache", { names: ["npm download cache"] }, EVERYDAY);
+check("clear", "what is safe to delete ", { names: [] }, EVERYDAY);
+check("size", "how big is app", { names: ["app"] }, EVERYDAY);
+check("safe", "can I delete app", { names: ["app"] }, EVERYDAY);
+check("size", "build", { names: ["build"] }, EVERYDAY);
+
+test("nothing typed", () => assert.equal(understand("  ?! ", NAMES), null));
+test("odd text is no problem", () => {
+  for (const odd of ["((((", "\\\\server\\x", "<script>", "a".repeat(5000), "$&", "日本語 フォルダ"]) assert.ok(understand(odd, NAMES) !== undefined);
+});
+test("a scan with nothing in it", () => assert.equal(understand("weather app", []).kind, "size"));

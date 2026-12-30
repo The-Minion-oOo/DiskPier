@@ -1,0 +1,28 @@
+[package]
+name = "diskpier-core"
+version = "0.1.0"
+description = "Read-only disk scanner for DiskPier"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Power",
+  "Win32_System_ProcessStatus",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_Time",
+  "Win32_System_WindowsProgramming",
+] }

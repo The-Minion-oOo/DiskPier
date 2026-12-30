@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private vulnerability report
+    url: https://github.com/The-Minion-oOo/DiskPier/security/advisories/new
+    about: Public issues are visible to everyone. Report security issues privately.
+  - name: Privacy policy
+    url: https://github.com/The-Minion-oOo/DiskPier/blob/main/PRIVACY.md
+    about: See what stays on your PC before you share a public report.

@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest a change to DiskPier.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Leave out folder names and paths you want to keep private.
+        See the current roadmap at https://github.com/The-Minion-oOo/DiskPier/blob/main/docs/ROADMAP.md.
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What change would help?
+    validations:
+      required: true

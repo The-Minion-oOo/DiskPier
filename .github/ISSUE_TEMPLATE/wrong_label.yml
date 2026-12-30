@@ -1,0 +1,28 @@
+name: Wrong label
+description: A folder is marked Rebuildable, Your call or Keep, and it should be another one.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Replace private names in the path with made-up ones.
+  - type: input
+    id: folder
+    attributes:
+      label: Folder
+      placeholder: C:\Users\sam\Code\my-app\build
+    validations:
+      required: true
+  - type: textarea
+    id: label
+    attributes:
+      label: The label it has, and the one it should have
+      description: Choose Why? next to the folder and copy the reasons DiskPier gives.
+    validations:
+      required: true
+  - type: textarea
+    id: tool
+    attributes:
+      label: The tool that makes this folder, and how it comes back
+      placeholder: Gradle makes it. "gradlew build" brings it back.
+    validations:
+      required: true
