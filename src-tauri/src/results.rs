@@ -397,7 +397,11 @@ mod tests {
 
     /// A made-up project in a new folder, scanned for real.
     fn sample(name: &str) -> (PathBuf, Results) {
-        let top = std::env::temp_dir().join(format!("diskpier-app-{}-{name}", std::process::id()));
+        // The temporary folder may have a short name such as `RUNNER~1`, and a scan
+        // gives the full one.
+        let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let temp = temp.to_str().unwrap().trim_start_matches(r"\\?\");
+        let top = Path::new(temp).join(format!("diskpier-app-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&top);
         let put = |file: &str, size: usize| {
             let file = top.join(file);
