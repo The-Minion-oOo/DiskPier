@@ -86,7 +86,8 @@ p{color:${c.mute}}.win{position:absolute;border-radius:12px;overflow:hidden;bord
 .steps{position:absolute;display:grid;gap:26px;align-items:start}.step{min-width:0}.n{display:flex;gap:13px;margin-bottom:16px}.n i{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:${c.accent};color:${theme === "light" ? "#fff" : "#0d1a28"};font:650 17px "Segoe UI"}.n b{display:block;font-size:21px;line-height:34px}.n span{display:block;font-size:16px;line-height:1.4;color:${c.mute}}
 .shot{display:block;width:100%;border-radius:12px;border:1px solid ${c.line};box-shadow:${c.shadow}}
 .toast{position:absolute;border-radius:9px;border:1px solid ${c.line};box-shadow:${c.shadow};background:${theme === "light" ? "#f7f7f8" : "#2b2d30"};padding:13px 17px 16px;font-size:16px;line-height:1.4;width:390px}.toast div{display:flex;align-items:center;gap:9px;font-size:13px;color:${c.mute};margin-bottom:9px}.toast div img{width:18px}.toast span{color:${c.mute}}</style>${html}`;
-  await view(width, height);
+  // GitHub takes a preview picture of up to 1 MB.
+  await view(width, height, format === "png" ? 1 : 2);
   const file = join(profile, "page.html");
   writeFileSync(file, page);
   await open(pathToFileURL(file).href);
