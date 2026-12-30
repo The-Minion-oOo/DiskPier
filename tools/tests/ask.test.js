@@ -45,7 +45,7 @@ check("cleared", "What have I cleared so far?");
 check("cleared", "clean-up history");
 check("busiest", "Which day was the busiest?");
 check("unknown", "What is the weather in Chicago?".replace("weather", "news"));
-check("unknown", "hello");
+check("help", "hello");
 
 check("free", "how much free space have I got");
 check("free", "how much free space have I left");
@@ -73,6 +73,31 @@ check("size", "weather", { names: ["Weather App"].concat("Weather App Rust") });
 check("size", "C:\\Users\\sam\\Code\\chess\\target", { thing: "target", path: "c:\\users\\sam\\code\\chess\\target", names: [] });
 check("safe", "Can I delete C:\\Code\\my-app\\build?", { thing: "build", path: "c:\\code\\my-app\\build" });
 
+for (const q of ["Is clearing safe?", "is it safe", "Where do deleted files go?", "Can I get my files back after clearing?", "Will I lose anything?", "Does it delete my code?", "What stays?", "what gets deleted", "will it break my project", "is it deleted for good"]) check("clearing", q);
+check("safe", "will deleting photo-tools break anything", { names: ["photo-tools"] });
+check("clear", "what can I delete without breaking anything");
+check("clear", "what should I delete first");
+check("clear", "disk full");
+check("clear", "my drive is almost full");
+check("clear", "I'm out of space, what do I do?");
+check("clear", "I need 50 GB");
+check("full", "when will I run out of space");
+check("biggest", "why am I out of space");
+check("help", "thanks");
+check("limits", "limits");
+check("shrank", "what shrank");
+check("shrank", "did anything shrink");
+check("grew", "did photo-tools shrink", { names: ["photo-tools"] });
+check("agent", "codex", { agent: "Codex" });
+check("agent", "claude code", { agent: "Claude Code" }, [...NAMES, "code"]);
+check("size", "codex ", { names: ["codex"] }, ["codex"]);
+check("free", "how big is my drive");
+check("grew", "what grew last month", { other: true });
+check("grew", "what grew this week ", { other: false });
+check("safe", "is C:\\Code\\my app\\target safe to delete?", { thing: "target", path: "c:\\code\\my app\\target" });
+check("size", "c:/users/sam/code", { thing: "code", path: "c:\\users\\sam\\code" });
+check("size", "C:\\Program Files", { thing: "program files", path: "c:\\program files" });
+
 // Projects with everyday names must not take over other questions.
 const EVERYDAY = ["app", "safe", "build", "weather-app", "npm download cache", "code"];
 check("biggest", "which app uses the most space", { names: [] }, EVERYDAY);
@@ -82,6 +107,7 @@ check("grew", "what grew in the weather app", { names: ["weather-app"] }, EVERYD
 check("safe", "is target safe to delete ", { names: [], thing: "target" }, EVERYDAY);
 check("safe", "is it safe to clear the npm cache", { names: ["npm download cache"] }, EVERYDAY);
 check("clear", "what is safe to delete ", { names: [] }, EVERYDAY);
+check("clearing", "does it delete my code", {}, EVERYDAY);
 check("size", "how big is app", { names: ["app"] }, EVERYDAY);
 check("safe", "can I delete app", { names: ["app"] }, EVERYDAY);
 check("size", "build", { names: ["build"] }, EVERYDAY);

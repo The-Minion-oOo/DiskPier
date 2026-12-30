@@ -111,7 +111,10 @@ impl Running {
         if running.is_some() {
             return Err("A scan is already running.".into());
         }
-        let mut process = Command::new(env::current_exe().map_err(failed)?)
+        let program = env::current_exe().map_err(failed)?;
+        let mut process = Command::new(&program)
+            // Not the folder DiskPier was started in, which may be anyone's.
+            .current_dir(program.parent().unwrap_or(&program))
             .args([FLAG, &drive.to_string()])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())

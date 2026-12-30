@@ -48,7 +48,8 @@ else is yours: it stays where it was, and the preview names it before you decide
 4. DiskPier writes a note to disk, then moves the folder into its own holding
    folder in one step. If anything has the folder open, Windows refuses and
    nothing happens.
-5. It checks that it moved the folder you saw, and puts your own files back.
+5. It checks that it moved the folder you saw, and puts your own files back. The project
+   folder can't be moved or swapped for a link meanwhile.
 6. It deletes the rest. This doesn't use the Recycle Bin, because the space would
    stay in use.
 
@@ -61,7 +62,7 @@ shows you where it is.
 
 - Clear anything by itself. Limits and the daily scan only tell you.
 - Follow links and junctions out of a folder.
-- Ask for administrator rights.
+- Ask for administrator rights, or clear anything when you start it as administrator.
 - Clean the registry, uninstall programs or look for duplicates.
 
 ## Limits of these checks

@@ -27,7 +27,8 @@ use diskpier_core::{
     inside::{self, Kind},
     report, scan, space, verbatim,
 };
-use win::{Identity, identity, move_new};
+pub use win::is_administrator;
+use win::{Identity, hold, identity, move_new};
 
 /// Marks a folder that holds made-up projects.
 pub const PRACTICE: &str = ".diskpier-practice";
@@ -382,6 +383,11 @@ impl Store {
                 // On disk before the first move, so none is forgotten after a crash.
                 self.write(job)?;
             }
+            // From here on, nothing can put a link in the way of what goes back.
+            let _held = match job.path.parent().filter(|_| !job.mine.is_empty()) {
+                Some(project) => Some(hold_new(project)?),
+                None => None,
+            };
             for part in &mut job.mine {
                 at(Step::Returning)?;
                 let (from, to) = (held.join(&*part), job.path.join(&*part));
@@ -401,6 +407,7 @@ impl Store {
                 && exists(&tag.0)
                 && !exists(&tag.1)
             {
+                let _held = patient(|| hold(&job.path))?;
                 patient(|| move_new(&tag.0, &tag.1))?;
             }
             at(Step::Returned)?;
@@ -459,6 +466,8 @@ impl Store {
         if job.deleting {
             return Err(io::Error::other("some of it is already deleted"));
         }
+        let project = job.path.parent().unwrap_or(&job.path);
+        let _held = patient(|| hold(project))?;
         merge(&self.holding(&job.id), &job.path)?;
         fs::remove_file(self.note(&job.id))
     }
@@ -561,12 +570,18 @@ fn yours(kind: Kind, top: &Path, project: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Makes a folder if it's gone, and holds it. Nothing is made through a link either.
+fn hold_new(folder: &Path) -> io::Result<File> {
+    let there = folder.ancestors().find(|p| exists(p)).unwrap_or(folder);
+    let _held = patient(|| hold(there))?;
+    fs::create_dir_all(verbatim(folder))?;
+    patient(|| hold(folder))
+}
+
 /// Moves something back to where it was. If a new build already made something
 /// with that name, both stay.
 fn give_back(from: &Path, to: &Path) -> io::Result<PathBuf> {
-    if let Some(up) = to.parent() {
-        fs::create_dir_all(verbatim(up))?;
-    }
+    let _held = hold_new(to.parent().unwrap_or(to))?;
     let name = to
         .file_name()
         .unwrap_or_default()
@@ -592,6 +607,7 @@ fn merge(from: &Path, to: &Path) -> io::Result<()> {
         Ok(both) if both && folder(from)? => {}
         Ok(_) => return give_back(from, to).map(drop),
     }
+    let _held = patient(|| hold(to))?;
     for e in inside::list(from)? {
         merge(&e.path, &to.join(e.path.file_name().unwrap_or_default()))?;
     }

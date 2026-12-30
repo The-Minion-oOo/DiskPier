@@ -198,11 +198,20 @@ fn find(app: State<App>, at: i64, text: &str) -> Answer<tauri::ipc::Response> {
 /// Shows something from the scan in File Explorer. The page sends its number, never
 /// a path, and nothing is opened or started.
 #[tauri::command(async)]
-fn show(app: State<App>, at: i64, item: Option<usize>, folder: Option<usize>) -> Answer<()> {
-    let path = app.with(at, |r| {
-        let path = item.map_or_else(|| r.folder_path(folder?), |i| r.item_path(i));
-        path.ok_or_else(|| "That folder isn't in this scan.".into())
-    })?;
+fn show(
+    app: State<App>,
+    at: Option<i64>,
+    item: Option<usize>,
+    folder: Option<usize>,
+    lost: Option<usize>,
+) -> Answer<()> {
+    let path = match lost {
+        Some(n) => app.clearing.lost(n),
+        None => app.with(at.unwrap_or_default(), |r| {
+            Ok(item.map_or_else(|| r.folder_path(folder?), |i| r.item_path(i)))
+        })?,
+    };
+    let path = path.ok_or("That folder isn't in this scan.")?;
     if !path.is_dir() {
         return Err("That folder isn't there any more.".into());
     }
@@ -371,10 +380,14 @@ fn choose_drive(app: State<App>, drive: char) -> Answer<()> {
     Ok(())
 }
 
-/// Opens one fixed address in the browser. The page can't choose it.
+/// Opens one of two fixed addresses in the browser. The page can't send another.
 #[tauri::command(async)]
-fn project_page() -> Answer<()> {
-    tauri_plugin_opener::open_url(PROJECT, None::<&str>).map_err(|e| e.to_string())
+fn project_page(wrong_label: Option<bool>) -> Answer<()> {
+    let address = match wrong_label {
+        Some(true) => format!("{PROJECT}/issues/new?template=wrong_label.yml"),
+        _ => PROJECT.to_owned(),
+    };
+    tauri_plugin_opener::open_url(address, None::<&str>).map_err(|e| e.to_string())
 }
 
 /// A scan without a window. A window that opens meanwhile stops it.

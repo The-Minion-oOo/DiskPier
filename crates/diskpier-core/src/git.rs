@@ -2,12 +2,12 @@
 //! the way of a person or a coding agent, and never runs a project's own commands.
 
 use std::{
-    fs,
+    env, fs,
     io::Read,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{OnceLock, mpsc},
     thread,
     time::Duration,
 };
@@ -18,9 +18,21 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Git on a stuck or enormous project must not hold everything up.
 const PATIENCE: Duration = Duration::from_secs(15);
 
+/// The Git that a terminal would start. Never one that lies next to DiskPier.
+fn program() -> Option<&'static Path> {
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let find = || {
+        env::split_paths(&env::var_os("PATH")?)
+            .filter(|folder| folder.is_absolute())
+            .map(|folder| folder.join("git.exe"))
+            .find(|file| file.is_file())
+    };
+    FOUND.get_or_init(find).as_deref()
+}
+
 /// Exit code and output, or `None` if Git is missing or took too long.
 fn git(root: &Path, args: &[String]) -> Option<(i32, Vec<u8>)> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(program()?);
     command
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
         .arg(root)
