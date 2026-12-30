@@ -66,7 +66,7 @@ mod tests {
             title: "<b>&\"app\u{7}".into(),
             text: "x".repeat(500),
         };
-        let xml = build(&alert).unwrap().GetXml().unwrap().to_string();
+        let xml = build(&alert).unwrap().GetXml().unwrap().to_string_lossy();
         assert!(xml.contains("&lt;b&gt;&amp;"), "{xml}");
         assert!(!xml.contains('\u{7}') && xml.len() < 500);
     }
