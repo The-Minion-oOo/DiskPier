@@ -1,0 +1,12 @@
+[workspace]
+members = ["crates/diskpier-core", "crates/diskpier-clean", "src-tauri"]
+# The window takes long to build, so plain `cargo test` leaves it out.
+default-members = ["crates/diskpier-core", "crates/diskpier-clean"]
+resolver = "3"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,24 @@
+{
+  "identifier": "main",
+  "description": "What DiskPier's own page may ask for. It sends numbers from the last scan, never paths. `clear` deletes only what `check` has just approved.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-start",
+    "allow-review",
+    "allow-folders",
+    "allow-made-by",
+    "allow-find",
+    "allow-scan",
+    "allow-stop",
+    "allow-show",
+    "allow-save-settings",
+    "allow-check",
+    "allow-clear",
+    "allow-stop-clearing",
+    "allow-leftovers",
+    "allow-settle",
+    "allow-choose-drive",
+    "allow-start-with-windows",
+    "allow-project-page"
+  ]
+}
