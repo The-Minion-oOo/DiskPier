@@ -113,10 +113,10 @@ no cost and nothing to send.
 
 <table>
   <tr>
-    <td align="center" width="25%"><h3>26 s</h3>to read 4.9 million files</td>
-    <td align="center" width="25%"><h3>100 MB</h3>of memory with the window open</td>
-    <td align="center" width="25%"><h3>4.5 MB</h3>of memory by the clock</td>
-    <td align="center" width="25%"><h3>2.3 MB</h3>installer</td>
+    <td align="center" valign="top" width="215"><h3>26 s</h3>to read 4.9 million files</td>
+    <td align="center" valign="top" width="215"><h3>100 MB</h3>of memory with the window open</td>
+    <td align="center" valign="top" width="215"><h3>4.5 MB</h3>of memory by the clock</td>
+    <td align="center" valign="top" width="215"><h3>2.3 MB</h3>installer</td>
   </tr>
 </table>
 
