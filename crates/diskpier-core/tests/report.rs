@@ -431,6 +431,32 @@ fn history_says_who_grew_and_who_shrank() {
 }
 
 #[test]
+fn a_chosen_number_of_days_uses_an_older_scan_or_file_dates() {
+    let h = Home::new();
+    h.rust(r"Codex\weather");
+    let mut old = h.snapshot();
+    old.at -= 20 * 86400;
+    let folder = h.at("history");
+    history::save(&folder, "C-1", &old).unwrap();
+    h.big(r"Codex\weather\target\debug\deps\b.rlib");
+    let (s, r) = h.look();
+    let own = |days| {
+        let [.., own] = history::periods(&s, &r, &folder, "C-1", days);
+        let own = own.unwrap();
+        (own.since, own.grown.iter().sum::<i64>())
+    };
+    // The scan from 20 days ago is old enough for 14 days, but not for 30.
+    let (since, grown) = own(14);
+    assert_eq!(since, Some(old.at));
+    assert!(
+        (BIG as i64..BIG as i64 + 1_000_000).contains(&grown),
+        "{grown}"
+    );
+    // Everything here was made today.
+    assert_eq!(own(30), (None, s.folders[0].total as i64));
+}
+
+#[test]
 fn file_dates_say_what_is_new_today() {
     let h = Home::new();
     h.big(r"Codex\a\new.bin");

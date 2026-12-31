@@ -194,9 +194,15 @@ pub struct Period {
     pub since: Option<i64>,
 }
 
-/// Growth today, since the last scan and this week. There is nothing to say about
-/// the last scan if this is the first.
-pub fn periods(scan: &Scan, report: &Report, folder: &Path, volume: &str) -> [Option<Period>; 3] {
+/// Growth today, since the last scan, this week and in the last `own` days. There is
+/// nothing to say about the last scan if this is the first.
+pub fn periods(
+    scan: &Scan,
+    report: &Report,
+    folder: &Path,
+    volume: &str,
+    own: u8,
+) -> [Option<Period>; 4] {
     let times = times(folder, volume);
     let offset = local_offset();
     let midnight = (scan.at + offset).div_euclid(DAY) * DAY - offset;
@@ -205,6 +211,7 @@ pub fn periods(scan: &Scan, report: &Report, folder: &Path, volume: &str) -> [Op
         (midnight, Some(1)),
         (scan.at - 1, None),
         (scan.at - 7 * DAY, Some(7)),
+        (scan.at - i64::from(own) * DAY, Some(own)),
     ]
     .map(|(start, days)| {
         if let Some(at) = before(&times, start) {

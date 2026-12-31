@@ -4,7 +4,8 @@
 
 The first version, not released yet.
 
-- Scan a drive and see what grew today, since the last scan and this week.
+- Scan a drive and see what grew today, since the last scan, this week or in any number of days up to 182.
+- Click a day in the chart to list what was added on it.
 - Group folders by project, including Claude Code and Codex worktrees.
 - Label folders Rebuildable, Your call or Keep, and say why.
 - Clear rebuildable folders after a preview. Your own files inside them stay.

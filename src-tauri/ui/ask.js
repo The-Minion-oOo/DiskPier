@@ -11,7 +11,7 @@ const Ask = (() => {
     + "each eat eating else explain file files fill filled filling fills find folder folders for from gb get gets getting go gone got growing grown had has have hello hey how huge i if in into is it its just know "
     + "large larger leave list lot many may me mean means more much my need no not now of off ok okay on or our out over please pc project projects really rebuild rebuildable rebuilt removed right room run runs safely scanned "
     + "see should show since so some still storage take takes taking tell than that the their them there these they thing things this to too up us use used uses using was went were what what's when where which who why will with "
-    + "work works would yesterday yet you your computer happened go first next then before after last month months year other shrank shrink shrunk smaller limit limits help thanks thank yes hi please without anything break breaking")]);
+    + "work works would yesterday yet you your computer happened go first next then before after last month months year other past previous weeks shrank shrink shrunk smaller limit limits help thanks thank yes hi please without anything break breaking")]);
   // The end of a name such as "app (in Documents)" is only there to tell two apart.
   const short = (name) => spaced(plain(name.replace(/ \(in .*\)$/, "")));
   const holds = (text, part) => part && ` ${text} `.includes(` ${part} `);
@@ -93,8 +93,12 @@ const Ask = (() => {
     if (kind === "size" && !found.length && !rest) kind = "biggest";
     const period = /\btoday\b/.test(text) ? 0 : /\b(last scan|since)\b/.test(text) ? 1 : 2;
     const agent = /\bcodex\b/.test(text) ? "Codex" : /\bclaude\b/.test(text) ? "Claude Code" : null;
-    const other = /\b(yesterday|months?|years?|last week|days ago)\b/.test(text);
-    return { kind: kind ?? "unknown", names: found, thing: rest, path: path ?? null, period, other, agent };
+    // "the last 14 days", "last month". A week and less than two days have their own words.
+    const [, much, unit] = text.match(/\b(?:last|past|previous) (\d+ )?(days?|weeks?|months?)\b/) ?? [];
+    const long = unit && (+much || 1) * { d: 1, w: 7, m: 30 }[unit[0]];
+    const days = long > 1 && long <= 182 && long !== 7 ? long : null;
+    const other = !days && (long > 182 || /\b(yesterday|years?|days ago|weeks ago|months? ago)\b/.test(text));
+    return { kind: kind ?? "unknown", names: found, thing: rest, path: path ?? null, period, days, other, agent };
   };
   return { understand };
 })();

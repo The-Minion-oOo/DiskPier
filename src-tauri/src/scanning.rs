@@ -14,7 +14,7 @@ use std::{
 
 use diskpier_core::{Control, Places, history, local_offset, report, scan, space};
 
-use crate::results::Results;
+use crate::{results::Results, settings::Settings};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FLAG: &str = "--scan";
@@ -85,9 +85,10 @@ fn work(drive: char) -> Result<(), String> {
     say(LABELS);
     let report = report(&found, &places);
     let (folder, volume) = (data.join("history"), history::volume(drive, &found));
-    let periods = history::periods(&found, &report, &folder, &volume);
+    let days = Settings::load(&data).days;
+    let periods = history::periods(&found, &report, &folder, &volume, days);
     let space = space(&root).map_err(|e| format!("Couldn't measure {drive}: {e}"))?;
-    let results = Results::new(drive, &found, &report, periods, space);
+    let results = Results::new(drive, &found, &report, (periods, days), space);
     let save = || -> io::Result<()> {
         history::save(&folder, &volume, &history::Snapshot::new(&found, &report))?;
         history::prune(&folder, &volume, found.at, local_offset());

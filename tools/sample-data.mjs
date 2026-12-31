@@ -62,18 +62,19 @@ const daysOf = ({ today, week, month }, size) => {
   const older = Math.min(Math.max(0, size - week - month) * 0.8, 24);
   return [Math.round(today * GB), ...share(wave(6, 1), week - today), ...share(wave(23, 7), month), ...share(wave(152, 30).map((x, i) => x * Math.exp(-i / 60)), older)];
 };
-/** Everything the window reads: the scan, the clean-up history and the settings. */
+/** Everything the window reads: the scan, the clearing history and the settings. */
 export const sample = (at) => {
   seed = 7;
   const causes = [], items = [], added = [0, 0, 0], tree = [{ name: "C:\\", parent: 0, size: 0, week: 0, by: [0, 0, 0] }], known = new Map([["C:", 0]]);
   for (const [path, gb, verdict, name, what, recent, more = {}] of LEAVES) {
     const size = Math.round(gb * GB), days = daysOf(recent, gb), week = days.slice(0, 7).reduce((a, b) => a + b, 0);
     let cause = causes.find((c) => c.name === name);
-    if (!cause) causes.push(cause = { id: causes.length, name, size: 0, by: [0, 0, 0], grown: [0, 0, 0], days: Array(182).fill(0) });
+    if (!cause) causes.push(cause = { id: causes.length, name, size: 0, by: [0, 0, 0], grown: [0, 0, 0], own: 0, days: Array(182).fill(0) });
     cause.size += size;
     cause.by[verdict] += size;
     days.forEach((b, i) => (cause.days[i] += b));
     [days[0], days[0] + days[1], week].forEach((b, i) => (cause.grown[i] += b));
+    cause.own += days.slice(0, 30).reduce((a, b) => a + b, 0);
     added[verdict] += week;
     let up = 0, here = "";
     for (const part of path.split("\\")) {
@@ -88,11 +89,11 @@ export const sample = (at) => {
   const ready = items.filter((i) => i.verdict === 0), used = tree[0].size, total = 1000202039296, hidden = Math.round(6.4 * GB);
   const scan = {
     version: 1, at, drive: "C", seconds: 21.4, total, free: total - used - hidden, files: 1284310, folders: 214877, hidden, refused: 214,
-    periods: [{ at: at - 9 * 3600 }, { at: at - 26 * 3600 }, { at: at - 7 * DAY }], causes, added, ready: ready.reduce((a, i) => a + i.size, 0), top: ready.slice(0, 6), items, tree,
+    periods: [{ at: at - 9 * 3600 }, { at: at - 26 * 3600 }, { at: at - 7 * DAY }], own: { days: 30, at: at - 30 * DAY }, causes, added, ready: ready.reduce((a, i) => a + i.size, 0), top: ready.slice(0, 6), items, tree,
   };
   const cleared = [[4, 18.6, 3], [12, 41.3, 5]].map(([ago, gb, places]) => ({ at: at - ago * DAY, bytes: Math.round(gb * GB), places }));
   const settings = {
-    theme: "auto", scanOnOpen: false, tray: false, dailyScan: false, free: { gb: 100, on: true },
+    theme: "auto", scanOnOpen: false, tray: false, dailyScan: false, period: 2, days: 30, free: { gb: 100, on: true },
     projects: { "weather-app": { gb: 60, on: true }, "photo-tools": { gb: 30, on: true }, "recipe-site": { gb: 15, on: false } },
   };
   return { scan, cleared, settings };
