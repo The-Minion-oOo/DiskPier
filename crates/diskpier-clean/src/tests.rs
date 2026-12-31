@@ -1004,11 +1004,11 @@ fn a_wrong_date_far_ahead_does_not_block_for_good() {
     thread::sleep(Duration::from_millis(1200));
     set(400 * 86_400);
     let quiet = Duration::from_secs(1);
-    let far = busy::busy(&target, &target, quiet).unwrap();
+    let far = busy::busy(&target, &target, quiet, &[]).unwrap();
     assert_eq!(far, None);
     set(0);
     assert!(matches!(
-        busy::busy(&target, &target, quiet),
+        busy::busy(&target, &target, quiet, &[]),
         Ok(Some(Busy::JustChanged(_)))
     ));
 }
@@ -1137,4 +1137,180 @@ fn a_real_cargo_project_builds_again() {
     let during = h.see(&target);
     build.wait().unwrap();
     assert!(matches!(during, Err(Skip::Busy(_))), "{during:?}");
+}
+
+impl Home {
+    /// An Android app after a build, with some things that have to stay.
+    fn android() -> (Self, PathBuf) {
+        let h = Self::new();
+        h.put(r"me\Codex\a\build.gradle", "plugins {}");
+        h.put(r"me\Codex\a\.gitignore", "build\nobj\n");
+        h.put(r"me\Codex\a\Shop.csproj", "<Project/>");
+        h.git(&["init", "-q"]);
+        h.git(&["add", "-A"]);
+        for (f, data) in [
+            (r"kotlin\a.bin", "z"),
+            (r"tmp\jar\MANIFEST.MF", "z"),
+            (r"tmp\shots\one.png", "my picture"),
+            (r"outputs\apk\app.apk", "my app"),
+            (r"outputs\mapping\mapping.txt", "my mapping"),
+            (r"visual-qa\home.png", "my check"),
+        ] {
+            h.put(&format!(r"me\Codex\a\build\{f}"), data);
+        }
+        h.put(r"me\Codex\a\build\intermediates\a.dex", vec![7u8; BIG]);
+        let build = h.at("build");
+        (h, build)
+    }
+}
+
+/// What must be left of `build` in the made-up app.
+fn only_my_app() -> Tree {
+    let mut out = Tree::new();
+    for (path, data) in [
+        ("outputs", "folder"),
+        (r"outputs\apk", "folder"),
+        (r"outputs\apk\app.apk", "my app"),
+        (r"outputs\mapping", "folder"),
+        (r"outputs\mapping\mapping.txt", "my mapping"),
+        ("tmp", "folder"),
+        (r"tmp\shots", "folder"),
+        (r"tmp\shots\one.png", "my picture"),
+        ("visual-qa", "folder"),
+        (r"visual-qa\home.png", "my check"),
+    ] {
+        out.insert(path.into(), data.into());
+    }
+    out
+}
+
+#[test]
+fn a_gradle_folder_keeps_the_app_and_everything_unknown() {
+    let (h, build) = Home::android();
+    h.clear(&build).unwrap();
+    assert_eq!(tree(&build), only_my_app());
+    h.store_is_empty();
+    // Nothing worth clearing is left, so it isn't offered again.
+    assert!(matches!(h.see(&build), Err(Skip::NotRebuildable(_))));
+}
+
+#[test]
+fn a_gradle_folder_survives_a_crash() {
+    for (when, nth) in [(Step::Moved, 1), (Step::Returning, 2), (Step::Returned, 1)] {
+        let (h, build) = Home::android();
+        let before = tree(&build);
+        h.crash(&build, when, nth);
+        h.settle(|s, job| s.put_back(&job)).unwrap();
+        assert_eq!(tree(&build), before, "{when:?}");
+        h.crash(&build, when, nth);
+        h.settle(|s, job| s.finish(job)).unwrap();
+        assert_eq!(tree(&build), only_my_app(), "{when:?}");
+        h.store_is_empty();
+    }
+}
+
+#[test]
+fn dotnet_obj_goes_and_notes_in_it_stay() {
+    let (h, _) = Home::android();
+    let obj = h.at("obj");
+    h.put(r"me\Codex\a\obj\project.assets.json", "{}");
+    h.put(r"me\Codex\a\obj\Debug\Shop.dll", vec![7u8; BIG]);
+    h.put(r"me\Codex\a\obj\notes.txt", "mine");
+    h.crash(&obj, Step::Moved, 1);
+    h.settle(|s, job| s.finish(job)).unwrap();
+    assert!(tree(&obj).keys().eq(["notes.txt"]));
+}
+
+/// Go makes everything it downloads read-only.
+#[test]
+fn the_new_caches_lose_only_their_downloads() {
+    let web = r#"{"source": "https://api.nuget.org/v3/index.json"}"#;
+    let own = r#"{"source": "D:\\my packages"}"#;
+    let caches = [
+        (
+            r".gradle\caches",
+            ("CACHEDIR.TAG", "# created by Gradle."),
+            vec![(r"modules-2\x", ""), (r"9.9.4\transforms\x", "")],
+            vec![(r"mine\a.txt", "mine")],
+        ),
+        (
+            r"AppData\Local\go-build",
+            (
+                "README",
+                "This directory holds cached build artifacts from the Go build system.",
+            ),
+            vec![(r"00\x", ""), (r"ff\x", "")],
+            vec![(r"fuzz\example.com\FuzzA\1", "found")],
+        ),
+        (
+            r"go\pkg\mod",
+            (r"mine\a.txt", "mine"),
+            vec![(r"cache\download\x", ""), (r"github.com\a\b@v1\x", "")],
+            vec![],
+        ),
+        (
+            r".nuget\packages",
+            (r"local\1.0.0\.nupkg.metadata", own),
+            vec![(r"left\1.0.0\.nupkg.metadata", web)],
+            vec![(r"local\1.0.0\local.dll", "mine")],
+        ),
+    ];
+    for (cache, proof, parts, stays) in caches {
+        let h = Home::new();
+        let top = h.0.join("me").join(cache);
+        let put = |f: &str, data: &str| h.put(&format!(r"me\{cache}\{f}"), data);
+        put(proof.0, proof.1);
+        for (f, data) in &parts {
+            put(f, data);
+            let folder = Path::new(f).parent().unwrap().to_str().unwrap();
+            let big = format!(r"me\{cache}\{folder}\big.bin");
+            h.put(&big, vec![7u8; BIG]);
+            let file = h.0.join(big);
+            let mut set = fs::metadata(&file).unwrap().permissions();
+            set.set_readonly(true);
+            fs::set_permissions(&file, set).unwrap();
+        }
+        stays.iter().for_each(|(f, data)| put(f, data));
+        h.clear(&top).unwrap_or_else(|e| panic!("{cache}: {e}"));
+        let first = |f: &str| f.split('\\').next().unwrap().to_owned();
+        for (f, _) in &parts {
+            assert!(!top.join(first(f)).exists(), "{cache}: {f}");
+        }
+        for (f, data) in stays.iter().chain([&proof]) {
+            assert_eq!(fs::read_to_string(top.join(f)).unwrap(), *data);
+        }
+        h.store_is_empty();
+    }
+}
+
+#[test]
+fn caches_wait_for_a_tool_that_is_running() {
+    let program = |file: &str, command: &str| win::Program {
+        file: file.into(),
+        folder: None,
+        command: Some(command.into()),
+    };
+    let gradle = [program(
+        r"C:\jdk\bin\java.exe",
+        r"java -cp C:\x\gradle-launcher.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.9.4",
+    )];
+    let mine = [program(
+        r"C:\jdk\bin\java.exe",
+        r"java -cp C:/Users/Sam/.gradle/wrapper/dists/x.jar org.gradle.launcher.GradleDaemon",
+    )];
+    let elsewhere = [program(
+        r"C:\jdk\bin\java.exe",
+        r"java -cp D:\ci\.gradle\wrapper\dists\x.jar org.gradle.launcher.GradleDaemon",
+    )];
+    let go = [program(r"C:\go\bin\go.exe", "go build ./...")];
+    let other = [program(r"C:\jdk\bin\java.exe", "java -jar game.jar")];
+    let cache = Path::new(r"C:\Users\sam\.gradle\caches");
+    let busy = |kind, programs: &[win::Program]| busy::tool(kind, cache, programs).is_some();
+    assert!(busy(Kind::GradleCache, &gradle) && !busy(Kind::GradleCache, &other));
+    assert!(busy(Kind::GradleCache, &mine) && !busy(Kind::GradleCache, &elsewhere));
+    assert!(busy(Kind::GoBuild, &go) && busy(Kind::GoModules, &go));
+    let editor = [program(r"C:\Users\sam\go\bin\gopls.exe", "gopls")];
+    let dotnet = [program(r"C:\Program Files\dotnet\dotnet.exe", "dotnet run")];
+    assert!(busy(Kind::GoModules, &editor) && busy(Kind::Nuget, &dotnet));
+    assert!(!busy(Kind::GoBuild, &gradle) && !busy(Kind::Npm, &go));
 }

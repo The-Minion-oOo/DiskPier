@@ -6,8 +6,9 @@ The first version, not released yet.
 
 - Scan a drive and see what grew today, since the last scan, this week or in any number of days up to 182.
 - Click a day in the chart to list what was added on it.
-- Group folders by project, including Claude Code and Codex worktrees.
-- Label folders Rebuildable, Your call or Keep, and say why.
+- Group folders by project, including Claude Code, Codex, Cursor and Grok Build worktrees.
+- Label folders Rebuildable, Your call or Keep, and say why. DiskPier knows the build folders
+  and caches of Rust, Node, Python, Gradle, .NET and Go.
 - Clear rebuildable folders after a preview. Your own files inside them stay.
 - Put back or finish a clearing that a crash interrupted.
 - Browse folders as a list or a map, and search them.

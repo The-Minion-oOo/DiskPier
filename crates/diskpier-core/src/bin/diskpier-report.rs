@@ -172,6 +172,8 @@ fn print_tsv(report: &Report) {
         let agent = match i.agent {
             Some(Agent::ClaudeCode) => "Claude Code",
             Some(Agent::Codex) => "Codex",
+            Some(Agent::Cursor) => "Cursor",
+            Some(Agent::GrokBuild) => "Grok Build",
             None => "",
         };
         let kept: Vec<String> = i

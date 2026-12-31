@@ -19,10 +19,36 @@ pub enum Kind {
     WebCache,
     /// Finished output. It can hold installers a person wants to keep.
     Output,
+    /// The `build` folder of a Gradle project, such as an Android app.
+    Gradle,
+    /// The `obj` folder of a .NET project.
+    DotNet,
     Npm,
     Pip,
     Uv,
     CargoDownloads,
+    GradleCache,
+    Nuget,
+    GoBuild,
+    GoModules,
+}
+
+impl Kind {
+    /// Whether it's a download or build cache of a tool, known by its place. It stays
+    /// where it is, and only folders in it go.
+    pub fn is_cache(self) -> bool {
+        matches!(
+            self,
+            Self::Npm
+                | Self::Pip
+                | Self::Uv
+                | Self::CargoDownloads
+                | Self::GradleCache
+                | Self::Nuget
+                | Self::GoBuild
+                | Self::GoModules
+        )
+    }
 }
 
 pub struct Inside {
@@ -63,20 +89,77 @@ pub fn is_build_script_output(path: &Path) -> bool {
 /// Whether the folder looks like the tool really made it.
 pub fn made_by_tool(kind: Kind, path: &Path) -> bool {
     let has = |name: &str| win::verbatim(&path.join(name)).exists();
+    let text = |name: &str| fs::read_to_string(win::verbatim(&path.join(name))).unwrap_or_default();
     match kind {
         // Cargo writes this file itself, so its text shows who made the folder.
         Kind::Cargo => {
-            fs::read_to_string(win::verbatim(&path.join("CACHEDIR.TAG"))).is_ok_and(|t| {
-                t.starts_with("Signature: 8a477f597d28d172789f06886806bc55")
-                    && t.contains("created by cargo")
-            })
+            let t = text("CACHEDIR.TAG");
+            t.starts_with("Signature: 8a477f597d28d172789f06886806bc55")
+                && t.contains("created by cargo")
         }
         Kind::Npm => has("_cacache"),
         Kind::Pip => has("http-v2") || has("http") || has("wheels"),
         Kind::Uv => has("CACHEDIR.TAG"),
         Kind::CargoDownloads => has("index") && has("cache"),
+        Kind::Gradle => GRADLE_PARTS.iter().any(|name| has(name)),
+        Kind::DotNet => has("project.assets.json"),
+        Kind::GradleCache => text("CACHEDIR.TAG").contains("created by Gradle"),
+        Kind::GoBuild => {
+            text("README").starts_with("This directory holds cached build artifacts from the Go")
+        }
+        Kind::GoModules => has(r"cache\download"),
+        // Each package in it is checked on its own.
+        Kind::Nuget => true,
         Kind::Packages | Kind::WebCache | Kind::Output => true,
     }
+}
+
+/// What Gradle and its Android and Kotlin plugins work with in `build`. Finished apps
+/// and what is needed to read their crash reports are in `outputs`, which stays.
+pub(crate) const GRADLE_PARTS: [&str; 8] = [
+    "intermediates",
+    "generated",
+    "classes",
+    "kotlin",
+    "tmp",
+    "resources",
+    "kspcaches",
+    "headers",
+];
+
+/// Whether `name` is `start` and a number, as in `modules-2` or `files-2.1`.
+fn numbered(name: &str, start: &str) -> bool {
+    name.strip_prefix(start).is_some_and(|n| {
+        n.starts_with(|c: char| c.is_ascii_digit())
+            && n.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    })
+}
+
+/// Whether every version of a NuGet package here came from a server. One from a folder
+/// on this PC may be the only copy.
+fn from_a_server(package: &Path) -> io::Result<bool> {
+    let versions = list(package)?;
+    let online = |version: &Inside| {
+        let file = version.path.join(".nupkg.metadata");
+        let text = fs::read_to_string(win::verbatim(&file)).unwrap_or_default();
+        let source = text.split_once("\"source\"").map_or("", |t| t.1);
+        let source = source.trim_start_matches([' ', ':', '"']).to_lowercase();
+        version.folder && (source.starts_with("https://") || source.starts_with("http://"))
+    };
+    Ok(!versions.is_empty() && versions.iter().all(online))
+}
+
+/// Pictures, notes and links that someone left in a folder for passing files.
+fn notes(path: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    for e in list(path)? {
+        if e.link || (!e.folder && personal(&e.name)) {
+            out.push(e.path);
+        // Gradle unpacks whole libraries here, with their own notes.
+        } else if e.folder && !matches!(&*e.name, "expandedarchives" | ".cache") {
+            notes(&e.path, out)?;
+        }
+    }
+    Ok(())
 }
 
 /// Names of all packages in the lock files of a project, in lower case. Too many
@@ -218,6 +301,54 @@ pub fn yours(kind: Kind, path: &Path, project: &Path) -> io::Result<Vec<PathBuf>
                 .rsplit_once("-v")
                 .is_some_and(|(_, v)| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())),
             Kind::CargoDownloads if e.folder => matches!(n, "index" | "cache" | "src"),
+            Kind::Gradle => {
+                if e.folder && n == "tmp" {
+                    notes(&e.path, &mut out)?;
+                }
+                e.folder && GRADLE_PARTS.contains(&n)
+            }
+            Kind::DotNet if e.folder => matches!(
+                n,
+                "debug" | "release" | "x64" | "x86" | "arm64" | "any cpu" | "staticwebassets"
+            ),
+            Kind::DotNet => {
+                !e.link
+                    && (matches!(
+                        n,
+                        "project.assets.json" | "project.nuget.cache" | "project.packagespec.json"
+                    ) || [".nuget.g.props", ".nuget.g.targets", ".nuget.dgspec.json"]
+                        .iter()
+                        .any(|end| n.ends_with(end)))
+            }
+            // One folder for each version of Gradle, and some that they share.
+            Kind::GradleCache if e.folder => {
+                n.starts_with(|c: char| c.is_ascii_digit())
+                    || [
+                        "modules-",
+                        "jars-",
+                        "transforms-",
+                        "build-cache-",
+                        "journal-",
+                        "files-",
+                    ]
+                    .iter()
+                    .any(|start| numbered(n, start))
+            }
+            Kind::GradleCache => {
+                !e.link && matches!(n, "cachedir.tag" | "gc.properties" | "user-id.txt")
+            }
+            Kind::Nuget => e.folder && from_a_server(&e.path)?,
+            // Go also keeps what its fuzz tests found here, which took time to find.
+            Kind::GoBuild if e.folder => n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()),
+            Kind::GoBuild => {
+                !e.link
+                    && matches!(
+                        n,
+                        "readme" | "trim.txt" | "size.txt" | "cache.log" | "testexpire.txt"
+                    )
+            }
+            // Folders are named after servers, such as `github.com`.
+            Kind::GoModules => e.folder && (n == "cache" || n.contains('.')),
             Kind::Pip | Kind::Uv | Kind::CargoDownloads => {
                 !e.link && matches!(n, "cachedir.tag" | ".gitignore" | ".lock")
             }

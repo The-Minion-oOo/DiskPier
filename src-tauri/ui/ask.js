@@ -7,7 +7,7 @@ const Ask = (() => {
   const words = (list) => new Set(list.split(" "));
   // Words of the rules below. A project called "safe" is only meant when it's all there is.
   const KEYS = words("safe build builds built big bigger biggest clear clean delete remove free full keep new most grew grow size space left made make largest last today week scan");
-  const COMMON = new Set([...KEYS, ...words("a about all am an and any app apps are at ate be been between but by can can't cleaned cleared claude codex could data day days deleted did disk do does drive "
+  const COMMON = new Set([...KEYS, ...words("a about all am an and any app apps are at ate be been between but by can can't cleaned cleared claude codex cursor grok could data day days deleted did disk do does drive "
     + "each eat eating else explain file files fill filled filling fills find folder folders for from gb get gets getting go gone got growing grown had has have hello hey how huge i if in into is it its just know "
     + "large larger leave list lot many may me mean means more much my need no not now of off ok okay on or our out over please pc project projects really rebuild rebuildable rebuilt removed right room run runs safely scanned "
     + "see should show since so some still storage take takes taking tell than that the their them there these they thing things this to too up us use used uses using was went were what what's when where which who why will with "
@@ -41,7 +41,7 @@ const Ask = (() => {
     ["worry", /^(does|do|did|will|would|could|is|are)\b.*\b(delete|deletes|deleted|deleting|remove|removes|touch|touches|clear|clears)\b.*\bmy (own |source |personal )?(code|files|source|work|notes|documents|photos|pictures|stuff)\b/],
     ["worry", /^((is|are) )?(it|this|that|clearing|deleting|diskpier)?( really| all)? ?safe( to use)?$/],
     ["help", /^(help|help me|thanks|thank you|yes|no|ok|okay|hi|hello|hey|what can (you do|i ask))$/],
-    ["agent", /^(codex|claude|claude code|agents?|coding agents?)$/],
+    ["agent", /^(codex|claude|claude code|cursor|grok|grok build|agents?|coding agents?)$/],
     ["free", /^how (big|large) is (my |the |this )?(c )?(disk|drive|ssd|pc|computer|storage)\b/],
     ["clear", /^(help )?(my |the )?(c )?(disk|drive|ssd|pc|computer|storage|c)( is|'s)?( almost| nearly| completely)? full\b/],
     ["labels", /\b(labels?|rebuildable|your call|keep)\b/, /\b(mean|means|meaning|explain|labels?|what is|what's|what should|which should)\b/],
@@ -53,7 +53,7 @@ const Ask = (() => {
     ["full", /\b(is|will|does|almost|nearly|getting)\b.*\b(full|fill|fill up|run out)\b/],
     ["clear", /\bout of (disk |drive )?(space|room|storage)\b|\bneed (more |some |another |\d+ ?(more )?)(gb|tb|gigabytes|space|room|storage)\b/],
     ["limits", /^(my )?limits?$|\b(set|add|change|what is|what's|what are|how do)\b.*\blimits?\b|\b(alert|warn|notify|tell) me when\b/],
-    ["agent", /\b(codex|claude|agents?)\b/, /\b(make|made|create|created|leave|left|by|from|belongs?|build|built|write|wrote|generated?|worktrees?)\b/],
+    ["agent", /\b(codex|claude|cursor|grok|agents?)\b/, /\b(make|made|create|created|leave|left|by|from|belongs?|build|built|write|wrote|generated?|worktrees?)\b/],
     ["biggest", /\bwhere\b.*\b(space|storage|room|gb|gigabytes|disk|drive)\b.*\b(go|gone|went)\b/],
     ["shrank", /\b(shrank|shrink|shrunk|shrinking|smaller)\b/],
     ["safe", /\b(safe|ok|okay|can i|could i|should i|may i|rebuildable|rebuilt|keep)\b/, /\b(delete|remove|clear|clean|rebuildable|rebuilt|safe|keep|get rid)\b/],
@@ -92,7 +92,7 @@ const Ask = (() => {
     if (!kind && (found.length || /[_.]/.test(rest) || (rest && text.split(" ").length <= 3))) kind = "size";
     if (kind === "size" && !found.length && !rest) kind = "biggest";
     const period = /\btoday\b/.test(text) ? 0 : /\b(last scan|since)\b/.test(text) ? 1 : 2;
-    const agent = /\bcodex\b/.test(text) ? "Codex" : /\bclaude\b/.test(text) ? "Claude Code" : null;
+    const agent = /\bcodex\b/.test(text) ? "Codex" : /\bclaude\b/.test(text) ? "Claude Code" : /\bcursor\b/.test(text) ? "Cursor" : /\bgrok\b/.test(text) ? "Grok Build" : null;
     // "the last 14 days", "last month". A week and less than two days have their own words.
     const [, much, unit] = text.match(/\b(?:last|past|previous) (\d+ )?(days?|weeks?|months?)\b/) ?? [];
     const long = unit && (+much || 1) * { d: 1, w: 7, m: 30 }[unit[0]];

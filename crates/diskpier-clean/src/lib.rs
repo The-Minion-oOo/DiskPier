@@ -132,7 +132,7 @@ fn check(path: &Path, places: &Places, quiet: Duration) -> Result<Preview, Skip>
         Ok(found.items.into_iter().find(|i| same(&i.path, path)))
     };
     let project = path.parent().ok_or(Skip::Moved)?;
-    let mut item = look(path)?.filter(|i| i.kind.is_some_and(is_cache));
+    let mut item = look(path)?.filter(|i| i.kind.is_some_and(Kind::is_cache));
     if item.is_none() {
         item = look(project)?;
     }
@@ -145,7 +145,7 @@ fn check(path: &Path, places: &Places, quiet: Duration) -> Result<Preview, Skip>
     // A cache stays where it is, because what is kept in it may be in use. Only the
     // folders in it that can go are taken out.
     let mut parts = Vec::new();
-    if is_cache(kind) {
+    if kind.is_cache() {
         let keep = inside::yours(kind, path, project)?;
         for e in inside::list(path)? {
             if e.folder && !keep.contains(&e.path) {
@@ -163,13 +163,17 @@ fn check(path: &Path, places: &Places, quiet: Duration) -> Result<Preview, Skip>
             identity: before,
         });
     }
+    let programs = win::running_programs()?;
+    if let Some(busy) = busy::tool(kind, path, &programs) {
+        return Err(Skip::Busy(busy));
+    }
     let mut shared = 0;
     for part in &parts {
         let around = match kind {
-            Kind::Packages | Kind::WebCache => project,
+            Kind::Packages | Kind::WebCache | Kind::Gradle | Kind::DotNet => project,
             _ => &part.path,
         };
-        if let Some(busy) = busy::busy(&part.path, around, quiet)? {
+        if let Some(busy) = busy::busy(&part.path, around, quiet, &programs)? {
             return Err(Skip::Busy(busy));
         }
         // Tools that share files between projects do it with a second name.
@@ -187,13 +191,6 @@ fn check(path: &Path, places: &Places, quiet: Duration) -> Result<Preview, Skip>
         identity: before,
         parts,
     })
-}
-
-fn is_cache(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Npm | Kind::Pip | Kind::Uv | Kind::CargoDownloads
-    )
 }
 
 #[derive(Debug)]
@@ -314,7 +311,7 @@ impl Store {
         for part in now.parts {
             kept.extend(self.one(part, at)?);
         }
-        if now.item.kind.is_some_and(is_cache) {
+        if now.item.kind.is_some_and(Kind::is_cache) {
             kept = now.item.kept.into_iter().map(|k| k.path).collect();
         }
         let freed = space(&self.folder)?.free as i64 - free as i64;
@@ -506,7 +503,13 @@ fn read_note(id: &str, text: &str) -> Option<Unfinished> {
     let ["diskpier 2", stage, kind, identity, path, mine @ ..] = &lines[..] else {
         return None;
     };
-    let kinds = [Kind::Cargo, Kind::Packages, Kind::WebCache];
+    let kinds = [
+        Kind::Cargo,
+        Kind::Packages,
+        Kind::WebCache,
+        Kind::Gradle,
+        Kind::DotNet,
+    ];
     let kind = match *kind {
         "whole" => None,
         k => Some(kinds.into_iter().find(|x| format!("{x:?}") == k)?),

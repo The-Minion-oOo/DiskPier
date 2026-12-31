@@ -49,7 +49,7 @@ own `target` or `node_modules`, and nobody cleans up afterwards. Windows calls i
 <table>
   <tr>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/growth.svg" width="28" height="28" alt=""><br><b>Growth, not only size</b><br>Compare today with your last scan, last week or any number of days. Big and unchanged isn't the problem.</td>
-    <td align="center" valign="top" width="33%"><img src="docs/images/icons/branch.svg" width="28" height="28" alt=""><br><b>Worktrees counted together</b><br>Agent worktrees from Claude Code and Codex count for the project they belong to.</td>
+    <td align="center" valign="top" width="33%"><img src="docs/images/icons/branch.svg" width="28" height="28" alt=""><br><b>Worktrees counted together</b><br>Agent worktrees from Claude Code, Codex and Cursor count for the project they belong to.</td>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/calendar.svg" width="28" height="28" alt=""><br><b>Days until it's full</b><br>This week's pace says how long the free space lasts.</td>
   </tr>
 </table>
@@ -68,7 +68,7 @@ Every folder gets one of three labels, and **Why?** shows the reasons.
 
 | Label | Examples | DiskPier can clear it |
 | --- | --- | --- |
-| 🟢 **Rebuildable** | Rust `target`, `node_modules` with a lock file, `.next`, npm, pip, uv and Cargo downloads | Yes |
+| 🟢 **Rebuildable** | Rust `target`, `node_modules` with a lock file, `.next`, Gradle `build`, .NET `obj`, and the caches of npm, pip, uv, Cargo, Gradle, NuGet and Go | Yes |
 | 🔶 **Your call** | Ollama, Hugging Face and LM Studio models, finished builds, temporary files | No, you decide |
 | ⬜ **Keep** | Your files, agent chats, programs, and anything DiskPier doesn't know | Never |
 

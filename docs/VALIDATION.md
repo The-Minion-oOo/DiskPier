@@ -41,9 +41,15 @@ I used the release build on Windows 11 with made-up projects and checked that:
 I also cleared build folders of my own projects once with an earlier build. The preview promised
 4,757 MB, and Windows reported 4,765 MB more free space.
 
+I checked the labels for Gradle and Go in a read-only scan of my own projects and caches. In
+each Gradle `build` folder, `outputs` was on the list of what stays.
+
 ## Not checked yet
 
 - A power cut during a clear. I only ended the program.
+- .NET, NuGet, Cursor and Grok Build folders from the real tools. Their tests only use
+  made-up ones.
+- Clearing real Gradle and Go folders. Only made-up ones were cleared.
 - A full drive, a ReFS drive and files that are only in OneDrive's cloud.
 - Clearing on a drive other than `C:`.
 - Narrator or another screen reader. I checked names, order and focus in the page itself.

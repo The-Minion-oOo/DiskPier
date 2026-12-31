@@ -9,9 +9,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use diskpier_core::verbatim;
+use diskpier_core::{inside::Kind, verbatim};
 
-use crate::win;
+use crate::win::{self, Program};
 
 const READ_ONLY: u32 = 1;
 const SHARING_VIOLATION: i32 = 32;
@@ -30,8 +30,9 @@ pub enum Busy {
 }
 
 /// Programs that load more of their files while they run, without keeping them open.
-const RUNTIMES: [&str; 9] = [
-    "node", "bun", "deno", "python", "pythonw", "python3", "electron", "ruby", "php",
+const RUNTIMES: [&str; 13] = [
+    "node", "bun", "deno", "python", "pythonw", "python3", "electron", "ruby", "php", "java",
+    "javaw", "dotnet", "msbuild",
 ];
 
 /// Whether `text` mentions `folder` or something in it. Both are in lower case.
@@ -41,38 +42,69 @@ fn mentions(text: &str, folder: &str) -> bool {
     })
 }
 
+fn stem(program: &Program) -> String {
+    let name = program.file.file_stem().unwrap_or_default();
+    name.to_string_lossy().to_lowercase()
+}
+
+/// A tool that is running and uses its cache without saying so in a way [`busy`] sees.
+/// Gradle stays in memory after a build and remembers which files it has.
+pub fn tool(kind: Kind, cache: &Path, programs: &[Program]) -> Option<Busy> {
+    let home = cache.parent().unwrap_or(cache);
+    let home = home.to_string_lossy().to_lowercase();
+    let uses = |p: &&Program| match kind {
+        Kind::GradleCache => {
+            let command = p.command.as_deref().unwrap_or_default().to_lowercase();
+            let command = command.replace('/', "\\");
+            // Most of the time it says which `.gradle` folder it was started from.
+            matches!(&*stem(p), "java" | "javaw")
+                && command.contains("org.gradle")
+                && (mentions(&command, &home) || !command.contains(r"\.gradle\"))
+        }
+        // Editors run `gopls`, which reads the code of every module a project uses.
+        Kind::GoBuild | Kind::GoModules => matches!(&*stem(p), "go" | "gopls"),
+        // A program started from its project can load packages from there at any time.
+        Kind::Nuget => matches!(&*stem(p), "dotnet" | "msbuild" | "nuget"),
+        _ => false,
+    };
+    programs.iter().find(uses).map(|p| Busy::Working {
+        program: p.file.clone(),
+        folder: cache.to_owned(),
+    })
+}
+
 /// Looks at everything inside without changing it. Links are not followed.
 /// `project` is the folder whose programs may need `path`.
-pub fn busy(path: &Path, project: &Path, quiet: Duration) -> io::Result<Option<Busy>> {
+pub fn busy(
+    path: &Path,
+    project: &Path,
+    quiet: Duration,
+    programs: &[Program],
+) -> io::Result<Option<Busy>> {
     let lower = |p: &Path| p.to_string_lossy().to_lowercase().replace('/', "\\");
     let (top, around) = (lower(path), lower(project));
-    for program in win::running_programs()? {
+    for program in programs {
         let file = lower(&program.file);
         if file
             .strip_prefix(&*top)
             .is_some_and(|r| r.starts_with('\\'))
         {
-            return Ok(Some(Busy::Running(program.file)));
+            return Ok(Some(Busy::Running(program.file.clone())));
         }
         let command = program
             .command
+            .as_deref()
             .unwrap_or_default()
             .to_lowercase()
             .replace('/', "\\");
-        let name = program
-            .file
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
-        let runtime = RUNTIMES.contains(&&*name);
+        let runtime = RUNTIMES.contains(&&*stem(program));
         // The folder a program works in is written with a slash at the end.
-        let folder = program.folder.map(|f| lower(&f)).unwrap_or_default();
+        let folder = program.folder.as_deref().map(lower).unwrap_or_default();
         if mentions(&command, &top)
             || (runtime && (mentions(&command, &around) || mentions(&folder, &around)))
         {
             return Ok(Some(Busy::Working {
-                program: program.file,
+                program: program.file.clone(),
                 folder: project.to_owned(),
             }));
         }

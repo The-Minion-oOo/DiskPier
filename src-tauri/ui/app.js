@@ -531,8 +531,10 @@ const ANSWERS = {
   hidden: () => h`<p>${S.hidden > GB ? `${size(S.hidden)} on ${S.drive}: is only visible to an administrator, such as restore points and other people's files.` : `DiskPier could account for nearly all of ${S.drive}:.`}${S.refused > 0 && ` Windows refused to show ${count(S.refused, "folder", "folders")}.`}</p>`,
   cleared: () => cleared.length ? h`<p>You have cleared ${size(sum(cleared, (c) => c.bytes))} with DiskPier.</p>${table(cleared.slice(0, 6).map((c) => [when(c.at), size(c.bytes), folderCount(c.places)]))}` : h`<p>You haven't cleared anything with DiskPier yet.</p>`,
   agent: async ({ agent }) => {
-    const who = agent ? [agent] : ["Claude Code", "Codex"];
-    const got = await Promise.all(who.map((a) => invoke("made_by", { at: S.at, agent: a })));
+    const asked = agent ? [agent] : ["Claude Code", "Codex", "Cursor", "Grok Build"];
+    const found = await Promise.all(asked.map((a) => invoke("made_by", { at: S.at, agent: a })));
+    const who = asked.filter((_, n) => agent || found[n].length), got = found.filter((g) => agent || g.length);
+    if (!who.length) return h`<p>Nothing on ${S.drive}: is known to be made with a coding agent.</p>`;
     const top = got.map((g) => g.sort((x, y) => y.size - x.size).slice(0, 6));
     return h`${who.map((a, n) => got[n].length ? h`<p>${size(sum(got[n], (i) => i.size))} is known to be made with ${a}. ${got[n].every((i) => i.verdict === 0) ? "All" : size(sum(got[n].filter((i) => i.verdict === 0), (i) => i.size))} of it can be rebuilt.</p>${table(names(top[n]).map((name, k) => [name, size(top[n][k].size), label(top[n][k].verdict)]))}` : h`<p>Nothing on ${S.drive}: is known to be made with ${a}.</p>`)}`;
   },
