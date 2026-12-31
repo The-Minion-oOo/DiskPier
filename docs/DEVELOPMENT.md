@@ -63,11 +63,20 @@ $env:DISKPIER_PRACTICE = "1"
 .\target\release\diskpier.exe
 ```
 
-## README pictures
+## Logo and pictures
+
+The [logo page](LOGO.md) explains the design. After you change one of the SVG drawings
+in `src-tauri/icons`, rebuild the PNG and ICO files next to them. This needs the Tauri
+CLI.
+
+```powershell
+node tools/build-icons.mjs
+```
 
 `node tools/render-readme.mjs` draws the pictures in `docs/images` with Microsoft
-Edge. They show the app's own page with the made-up scan. `social-preview.png` goes
-under **Settings > General > Social preview** in the GitHub repository.
+Edge. They show the app's own page with the made-up scan. Add `logo`, `marketing` or
+another name from the script to draw only those. `social-preview.png` goes under
+**Settings > General > Social preview** in the GitHub repository.
 
 ## Command line tools
 
