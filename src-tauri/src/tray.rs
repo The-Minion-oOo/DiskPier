@@ -11,7 +11,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
-use crate::{App, WINDOW, limits, open_at, toast};
+use crate::{App, WINDOW, limits, open_at, taskbar, toast};
 use diskpier_core::{on_battery, space};
 
 const ID: &str = "diskpier";
@@ -38,7 +38,8 @@ pub fn set(app: &AppHandle, on: bool) -> tauri::Result<()> {
             &item("quit", "Quit")?,
         ],
     )?;
-    let mut tray = TrayIconBuilder::with_id(ID)
+    TrayIconBuilder::with_id(ID)
+        .icon(taskbar::icon())
         .tooltip("DiskPier")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -57,16 +58,14 @@ pub fn set(app: &AppHandle, on: bool) -> tauri::Result<()> {
             {
                 open_at(tray.app_handle(), None);
             }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
+        })
+        .build(app)?;
     Ok(())
 }
 
 /// Looks at the free space now and then, and scans once a day if asked to.
 pub fn watch(app: AppHandle) {
+    taskbar::follow(app.clone(), ID);
     thread::spawn(move || {
         let mut failed = None;
         loop {

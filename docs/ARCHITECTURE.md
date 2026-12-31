@@ -52,7 +52,8 @@ With **Stay by the clock** on, closing the window ends the WebView2 processes an
 leaves one Rust process. It looks at the free space every 10 minutes. With **Scan once
 a day** on, it also starts a scan when the last one is a day old, no window is
 open and the PC isn't on battery. `told.json` remembers which limits you've already heard about,
-so each one is told once until it's no longer passed.
+so each one is told once until it's no longer passed. Windows also
+tells it when the taskbar turns light or dark, and the icon changes with it.
 
 ## Files
 

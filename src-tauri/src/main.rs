@@ -9,6 +9,7 @@ mod results;
 mod scanning;
 mod settings;
 mod startup;
+mod taskbar;
 mod toast;
 mod tray;
 
