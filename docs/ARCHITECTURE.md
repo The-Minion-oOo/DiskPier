@@ -31,7 +31,9 @@ lower priority. It writes its result to a file and exits, so Windows gets all of
 
 `history.rs` keeps every snapshot for two days, one a day for 30 days and one a
 week for 26 weeks. Growth is the difference between two snapshots. Until there are
-older ones, the page says that it's estimated from file dates.
+older ones, the page says that it's estimated from file dates. The number of days you
+choose yourself is compared the same way at the next scan. What was added on one day
+always comes from file dates.
 
 ## The window
 

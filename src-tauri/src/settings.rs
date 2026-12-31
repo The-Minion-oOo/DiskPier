@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fs, io, path::Path};
 
+use diskpier_core::DAYS;
 use serde::{Deserialize, Serialize};
 use tauri::Theme;
 
@@ -39,6 +40,10 @@ pub struct Settings {
     pub tray: bool,
     /// Scan once a day while only the tray icon is there.
     pub daily_scan: bool,
+    /// Which period the first page compares: today, the last scan, this week or `days`.
+    pub period: u8,
+    /// The person's own number of days.
+    pub days: u8,
     /// Tell when the drive has less free space than this.
     pub free: Limit,
     /// Tell when a project's rebuildable files take more than this.
@@ -56,6 +61,8 @@ impl Default for Settings {
             scan_on_open: true,
             tray: false,
             daily_scan: false,
+            period: 2,
+            days: 30,
             free: Limit { gb: 50, on: false },
             projects: BTreeMap::new(),
             drive: None,
@@ -95,6 +102,8 @@ impl Settings {
     }
 
     pub fn tidy(mut self) -> Self {
+        self.period = self.period.min(3);
+        self.days = self.days.clamp(2, DAYS as u8);
         self.free.gb = self.free.gb.clamp(1, MOST);
         for limit in self.projects.values_mut() {
             limit.gb = limit.gb.clamp(1, MOST);
@@ -129,6 +138,7 @@ mod tests {
             ..Settings::default()
         };
         asked.free.gb = 0;
+        (asked.period, asked.days) = (9, 255);
         asked.projects.insert("x".repeat(301), asked.free);
         asked.projects.insert(
             "app".into(),
@@ -141,6 +151,7 @@ mod tests {
         assert_eq!((now.drive, now.window), (mine.drive, mine.window));
         assert!(now.tray);
         assert_eq!(now.free.gb, 1);
+        assert_eq!((now.period, now.days), (3, 182));
         assert_eq!(now.projects.len(), 1);
         assert_eq!(now.projects["app"].gb, MOST);
     }
@@ -150,6 +161,7 @@ mod tests {
         let old = r#"{"theme":"dark","scanOnOpen":false}"#;
         let old: Settings = serde_json::from_str(old).unwrap();
         assert!(old.theme == Look::Dark && !old.scan_on_open && !old.tray);
+        assert_eq!((old.period, old.days), (2, 30));
         let odd = r#"{"drive":"/","window":[1,1,false]}"#;
         let odd = serde_json::from_str::<Settings>(odd).unwrap().tidy();
         assert_eq!(odd, Settings::default());

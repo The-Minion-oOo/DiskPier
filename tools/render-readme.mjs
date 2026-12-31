@@ -38,7 +38,7 @@ await send("Page.enable");
 // ---- The app's page, with made-up answers in place of Rust
 const stand = (d) => {
   const { scan, settings, cleared } = d, { items, tree, ...summary } = scan;
-  const row = (id) => { const n = tree[id]; const verdict = [0, 1, 2].reduce((a, v) => (n.by[v] >= n.by[a] ? v : a), 0); return { id, name: n.name, size: n.size, week: n.week, verdict, more: tree.some((c, i) => i > id && c.parent === id), path: null }; };
+  const row = (id) => { const n = tree[id]; const verdict = [0, 1, 2].reduce((a, v) => (n.by[v] >= n.by[a] ? v : a), 0); return { id, name: n.name, size: n.size, week: n.week, by: n.by, verdict, more: tree.some((c, i) => i > id && c.parent === id), path: null }; };
   const path = (id) => (id ? (tree[id].parent ? path(tree[id].parent) + "\\" : "C:\\") + tree[id].name : "C:\\");
   const outcome = (id) => { const i = items[id]; return { id, size: i.size, shared: 0, kept: i.kept, problem: null, unfinished: false }; };
   let chosen = [];
