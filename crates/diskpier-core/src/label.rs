@@ -37,6 +37,9 @@ pub enum Verdict {
 pub enum Agent {
     ClaudeCode,
     Codex,
+    Cursor,
+    /// What Cursor's docs call it now. Its terminal app has a worktree folder of its own.
+    GrokBuild,
 }
 
 /// Something inside a rebuildable folder that must stay.
@@ -202,6 +205,10 @@ fn known(places: &Places) -> HashMap<String, Known> {
             "pip download cache" => Some(Kind::Pip),
             "uv download cache" => Some(Kind::Uv),
             "Rust download cache" => Some(Kind::CargoDownloads),
+            "Gradle download cache" => Some(Kind::GradleCache),
+            "NuGet download cache" => Some(Kind::Nuget),
+            "Go build cache" => Some(Kind::GoBuild),
+            "Go download cache" => Some(Kind::GoModules),
             _ => None,
         };
         map.insert(
@@ -237,6 +244,30 @@ fn known(places: &Places) -> HashMap<String, Known> {
         "Rust download cache",
         Rebuildable,
         "Cargo downloads these again the next time you build.",
+    );
+    add(
+        home.join(r".gradle\caches"),
+        "Gradle download cache",
+        Rebuildable,
+        "Gradle downloads or makes these again the next time you build.",
+    );
+    add(
+        home.join(r".nuget\packages"),
+        "NuGet download cache",
+        Rebuildable,
+        "NuGet downloads these again the next time you build a .NET project.",
+    );
+    add(
+        local.join("go-build"),
+        "Go build cache",
+        Rebuildable,
+        "Go makes these again the next time you build.",
+    );
+    add(
+        home.join(r"go\pkg\mod"),
+        "Go download cache",
+        Rebuildable,
+        "Go downloads these again when a project needs them.",
     );
     add(
         home.join(r".ollama\models"),
@@ -656,9 +687,12 @@ impl Walk<'_> {
             }
             // An agent's worktree. If Git still knows it, step 2 names its project.
             if parent.repo == NONE
-                && lower
-                    .rsplit_once('\\')
-                    .is_some_and(|(up, _)| up.ends_with(r"\.codex\worktrees"))
+                && lower.rsplit_once('\\').is_some_and(|(up, _)| {
+                    [r"\.codex", r"\.cursor", r"\.grok"].iter().any(|tool| {
+                        up.strip_suffix(r"\worktrees")
+                            .is_some_and(|u| u.ends_with(tool))
+                    })
+                })
             {
                 around.cause = self.causes.id(&path, &folder.name);
                 self.leftovers.push((around.cause, folder.name.to_string()));
@@ -745,12 +779,24 @@ impl Walk<'_> {
             {
                 (Kind::WebCache, "Website build cache")
             }
+            "build" if beside & marks::GRADLE != 0 && self.has_gradle_parts(at) => {
+                (Kind::Gradle, "Gradle build files")
+            }
+            "obj" if beside & marks::DOTNET != 0 => (Kind::DotNet, ".NET build files"),
+            "bin" if beside & marks::DOTNET != 0 => (Kind::Output, "Finished builds"),
             "dist" | "out" | "build" | "release"
                 if beside & (marks::PACKAGE_JSON | marks::GRADLE | marks::CARGO_TOML) != 0 =>
             {
                 (Kind::Output, "Finished builds")
             }
             _ => return None,
+        })
+    }
+
+    fn has_gradle_parts(&self, at: u32) -> bool {
+        self.tree.children(at).any(|f| {
+            let name = self.scan.folders[f as usize].name.to_lowercase();
+            inside::GRADLE_PARTS.contains(&&*name)
         })
     }
 
@@ -767,10 +813,11 @@ impl Walk<'_> {
         // may belong to something else.
         let folders = &self.scan.folders;
         let beside = folders[folders[at as usize].parent as usize].marks;
-        let wanted = if kind == Kind::Cargo {
-            marks::CARGO_TOML
-        } else {
-            marks::PACKAGE_JSON
+        let wanted = match kind {
+            Kind::Cargo => marks::CARGO_TOML,
+            Kind::Gradle => marks::GRADLE,
+            Kind::DotNet => marks::DOTNET,
+            _ => marks::PACKAGE_JSON,
         };
         let mut below = self.tree.marks_below(self.scan, at);
         if around.cloud {
@@ -890,13 +937,31 @@ fn warnings(repo: &Path) -> Vec<String> {
 
 fn agent(path: &Path) -> Option<Agent> {
     let path = key(path);
-    if path.contains(r"\.claude\worktrees\") {
-        Some(Agent::ClaudeCode)
-    } else if path.contains(r"\.codex\worktrees\") {
-        Some(Agent::Codex)
-    } else {
-        None
-    }
+    [
+        (r"\.claude\worktrees\", Agent::ClaudeCode),
+        (r"\.codex\worktrees\", Agent::Codex),
+        (r"\.cursor\worktrees\", Agent::Cursor),
+        (r"\.grok\worktrees\", Agent::GrokBuild),
+    ]
+    .into_iter()
+    .find(|(place, _)| path.contains(place))
+    .map(|(_, agent)| agent)
+}
+
+/// The files that say how to make a folder again, right beside it.
+fn project_files(kind: Kind, beside: &Path) -> Vec<PathBuf> {
+    let wanted = |name: &str| match kind {
+        Kind::Gradle => matches!(name, "build.gradle" | "build.gradle.kts"),
+        Kind::DotNet => [".csproj", ".fsproj", ".vbproj"]
+            .iter()
+            .any(|end| name.ends_with(end)),
+        _ => name == "package.json",
+    };
+    let found = inside::list(beside).unwrap_or_default().into_iter();
+    found
+        .filter(|f| !f.folder && wanted(&f.name))
+        .map(|f| f.path)
+        .collect()
 }
 
 fn judge(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Item> {
@@ -981,18 +1046,24 @@ fn judge(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Item> {
     }
 
     if let Some(repo) = (c.repo.as_ref())
-        .filter(|_| c.project_file && matches!(c.kind, Kind::Packages | Kind::WebCache))
+        .filter(|_| c.project_file && !cache && !matches!(c.kind, Kind::Cargo | Kind::Output))
     {
         // A person can keep their whole user folder in Git, with programs in it that
         // Git was told to ignore.
-        let beside = c.path.with_file_name("package.json");
-        let beside = beside.strip_prefix(repo).ok()?.to_str()?.replace('\\', "/");
-        if git::has_tracked_files(repo, &beside) != Some(true) {
-            lower(
-                &mut item,
-                YourCall,
-                "Git doesn't have this project's package.json, so it may be part of a program you use.",
+        let tracked = |file: &PathBuf| {
+            let file = file.strip_prefix(repo).ok().and_then(Path::to_str);
+            file.is_some_and(|f| git::has_tracked_files(repo, &f.replace('\\', "/")) == Some(true))
+        };
+        if !project_files(c.kind, c.path.parent()?).iter().any(tracked) {
+            let name = match c.kind {
+                Kind::Gradle => "build.gradle",
+                Kind::DotNet => "project file",
+                _ => "package.json",
+            };
+            let why = format!(
+                "Git doesn't have this project's {name}, so it may be part of a program you use."
             );
+            lower(&mut item, YourCall, &why);
         }
     }
 
@@ -1039,16 +1110,27 @@ fn judge(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Item> {
                 "Installing again brings back the same versions. The lock file lists them.".into(),
             );
         }
-        Kind::WebCache if c.repo.is_none() => {
+        Kind::WebCache | Kind::Gradle | Kind::DotNet if c.repo.is_none() => {
             lower(
                 &mut item,
                 YourCall,
                 "This project isn't in Git, so DiskPier can't rule out files of yours.",
             );
         }
-        Kind::WebCache => {
-            item.why
-                .push("The website tool makes these again when you build or start it.".into());
+        Kind::Gradle | Kind::DotNet if !real => lower(
+            &mut item,
+            YourCall,
+            "It doesn't look the way this tool leaves it.",
+        ),
+        Kind::WebCache | Kind::Gradle | Kind::DotNet => {
+            let why = match c.kind {
+                Kind::Gradle => {
+                    "Gradle makes these again the next time you build. Finished apps and reports in here stay."
+                }
+                Kind::DotNet => ".NET makes these again the next time you build.",
+                _ => "The website tool makes these again when you build or start it.",
+            };
+            item.why.push(why.into());
             if c.below & marks::SECRET != 0 {
                 lower(
                     &mut item,
@@ -1075,10 +1157,26 @@ fn judge(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Item> {
                 "uv is set to link your projects to these files, so clearing them would break those projects.",
             );
         }
-        Kind::Npm | Kind::Pip | Kind::Uv | Kind::CargoDownloads if real => {
+        Kind::Npm
+        | Kind::Pip
+        | Kind::Uv
+        | Kind::CargoDownloads
+        | Kind::GradleCache
+        | Kind::Nuget
+        | Kind::GoBuild
+        | Kind::GoModules
+            if real =>
+        {
             item.why.push(c.why.into())
         }
-        Kind::Npm | Kind::Pip | Kind::Uv | Kind::CargoDownloads => {
+        Kind::Npm
+        | Kind::Pip
+        | Kind::Uv
+        | Kind::CargoDownloads
+        | Kind::GradleCache
+        | Kind::Nuget
+        | Kind::GoBuild
+        | Kind::GoModules => {
             lower(
                 &mut item,
                 YourCall,

@@ -18,7 +18,9 @@ Anything unknown is **Keep**. These are the only things that can be Rebuildable:
 | Rust build files, `target` | Cargo's own marker files inside, and `Cargo.toml` beside it |
 | Website packages, `node_modules` | `package.json` and a lock file beside it, in a Git project that has the first and ignores the folder |
 | Website build cache, such as `.next` and `.vite` | `package.json` beside it, in a Git project that has it and ignores the folder |
-| npm, pip, uv and Rust download caches | Their usual place, and the layout the tool gives them |
+| Gradle build files, `build` | The folders Gradle makes inside, and `build.gradle` beside it, in a Git project that has the file and ignores the folder |
+| .NET build files, `obj` | `project.assets.json` inside and a project file beside it, in a Git project that has the file and ignores the folder |
+| npm, pip, uv, Rust, Gradle, NuGet and Go caches | Their usual place, and the layout the tool gives them |
 
 These lower a folder from Rebuildable to a more careful label:
 
@@ -36,13 +38,22 @@ People and coding agents save notes and screenshots in `target` and
 `node_modules`. DiskPier lists what the tool is known to put there. Everything
 else is yours: it stays where it was, and the preview names it before you decide.
 
+Some things stay even though a tool made them, because they can be hard to get back:
+
+- `outputs` and `reports` in a Gradle `build` folder. Your finished apps are there, and
+  the mapping files you need to read a crash report from an old version.
+- The .NET `bin` folder. Programs often keep a database or settings next to
+  themselves, so all of it is **Your call**.
+- What Go's fuzz tests found.
+- NuGet packages that came from a folder and not from a server.
+
 ## What happens when you clear
 
 1. The window sends Rust the numbers of the folders you chose. It can't send a
    path.
 2. Rust scans and labels each folder again and shows the preview. Folders in use
    are skipped: a program inside is running, a build holds its lock, a tool such
-   as Node works in the project, or something changed in the last 10 minutes.
+   as Node or Java works in the project, or something changed in the last 10 minutes.
 3. You choose **Clear**. The preview can be used once, and only for the folders in
    it.
 4. DiskPier writes a note to disk, then moves the folder into its own holding
@@ -75,6 +86,9 @@ shows you where it is.
 - uv can link projects to its cache instead of copying from it. DiskPier sees that
   when it's set in `UV_LINK_MODE` or your user's `uv.toml`, but not when a single
   project asks for it. Those projects need `uv sync` after you clear the uv cache.
+- Gradle stays in memory for hours after a build. DiskPier doesn't clear Gradle's
+  downloads until it ends. `gradlew --stop` ends it at once.
+  The Go caches wait for `go` and `gopls`, and NuGet's for `dotnet`, in the same way.
 - Clearing a download cache means the next install needs the internet. A package
   that its author has removed can't be downloaded again.
 - The deleting code is in [crates/diskpier-clean](../crates/diskpier-clean), and

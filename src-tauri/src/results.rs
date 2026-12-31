@@ -222,6 +222,8 @@ impl Results {
                     match a {
                         Agent::ClaudeCode => "Claude Code",
                         Agent::Codex => "Codex",
+                        Agent::Cursor => "Cursor",
+                        Agent::GrokBuild => "Grok Build",
                     }
                     .to_owned()
                 }),

@@ -7,6 +7,7 @@ pub const PACKAGE_JSON: u16 = 1 << 3;
 pub const JS_LOCK: u16 = 1 << 4;
 /// A `.git` folder, or the `.git` file a worktree has.
 pub const GIT: u16 = 1 << 5;
+/// A `build.gradle`, in either language.
 pub const GRADLE: u16 = 1 << 6;
 /// A name often used for keys and passwords.
 pub const SECRET: u16 = 1 << 7;
@@ -14,6 +15,7 @@ pub const SECRET: u16 = 1 << 7;
 pub const UNREADABLE: u16 = 1 << 8;
 /// Files here are wholly or partly in the cloud.
 pub const CLOUD: u16 = 1 << 9;
+pub const DOTNET: u16 = 1 << 10;
 
 fn lower<'a>(name: &[u16], buffer: &'a mut [u8; 32]) -> Option<&'a [u8]> {
     let out = buffer.get_mut(..name.len())?;
@@ -64,6 +66,7 @@ pub(crate) fn of_file(name: &[u16]) -> u16 {
         .map_or(name.len(), |d| d + 1);
     match lower(&name[dot..], &mut buffer) {
         Some(b"pem" | b"pfx" | b"p12" | b"key" | b"keystore" | b"jks" | b"kdbx") => SECRET,
+        Some(b"csproj" | b"fsproj" | b"vbproj") => DOTNET,
         _ => 0,
     }
 }

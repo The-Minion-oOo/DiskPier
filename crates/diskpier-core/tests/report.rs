@@ -889,3 +889,215 @@ fn the_newer_cargo_layout_is_recognised() {
         (Verdict::Rebuildable, vec![r"debug\notes.txt".into()])
     );
 }
+
+impl Home {
+    /// An Android app after a build, with things a person or an agent left in `build`.
+    fn android(&self, project: &str) {
+        self.put(&format!(r"{project}\app\build.gradle.kts"), "plugins {}");
+        self.put(&format!(r"{project}\.gitignore"), "build\n");
+        self.commit(project);
+        let b = format!(r"{project}\app\build");
+        self.big(&format!(r"{b}\intermediates\dex\debug\classes.dex"));
+        self.put(&format!(r"{b}\intermediates\res\icon.png"), "copied");
+        self.put(&format!(r"{b}\kotlin\compileDebug\a.bin"), "z");
+        self.put(&format!(r"{b}\tmp\jar\MANIFEST.MF"), "z");
+        self.put(&format!(r"{b}\tmp\expandedArchives\lib\LICENSE.txt"), "z");
+        self.big(&format!(r"{b}\outputs\apk\debug\app.apk"));
+        self.put(&format!(r"{b}\outputs\mapping\release\mapping.txt"), "z");
+        self.put(&format!(r"{b}\reports\tests\index.html"), "z");
+        self.put(&format!(r"{b}\visual-qa\home.png"), "mine");
+        self.put(&format!(r"{b}\tmp\shots\one.png"), "mine");
+        self.put(&format!(r"{b}\todo.txt"), "mine");
+    }
+    fn dotnet(&self, project: &str) {
+        self.put(&format!(r"{project}\Shop.csproj"), "<Project/>");
+        self.put(&format!(r"{project}\.gitignore"), "bin\nobj\n");
+        self.commit(project);
+        self.put(&format!(r"{project}\obj\project.assets.json"), "{}");
+        self.put(&format!(r"{project}\obj\Shop.csproj.nuget.g.props"), "z");
+        self.big(&format!(r"{project}\obj\Debug\net10.0\Shop.dll"));
+        self.big(&format!(r"{project}\bin\Debug\net10.0\Shop.dll"));
+    }
+}
+
+#[test]
+fn a_gradle_build_folder_goes_but_apps_and_notes_stay() {
+    let h = Home::new();
+    h.android(r"Codex\phone");
+    let i = h.item(r"Codex\phone\app\build");
+    assert_eq!(
+        (i.verdict, &*i.project, i.what),
+        (Verdict::Rebuildable, "phone", "Gradle build files")
+    );
+    assert_eq!(
+        names(&i),
+        [
+            "outputs",
+            "reports",
+            r"tmp\shots\one.png",
+            "todo.txt",
+            "visual-qa"
+        ]
+    );
+    // The app itself isn't in the number that is promised.
+    assert!(i.bytes < BIG as u64 + 100_000, "{}", i.bytes);
+}
+
+#[test]
+fn a_gradle_build_folder_without_proof_is_not_rebuildable() {
+    let h = Home::new();
+    // Not in Git at all.
+    h.android(r"Codex\a");
+    let _ = Command::new("cmd")
+        .args(["/c", "rd", "/s", "/q"])
+        .arg(h.at(r"Codex\a\.git"))
+        .output();
+    // Git isn't set to ignore it.
+    h.android(r"Codex\b");
+    h.put(r"Codex\b\.gitignore", "");
+    // Git doesn't have the project file.
+    h.android(r"Codex\c");
+    h.git(
+        r"Codex\c",
+        &["rm", "-q", "--cached", "app/build.gradle.kts"],
+    );
+    // Something that looks like a key.
+    h.android(r"Codex\d");
+    h.put(r"Codex\d\app\build\intermediates\upload.jks", "key");
+    for p in ["a", "b", "c", "d"] {
+        let i = h.item(&format!(r"Codex\{p}\app\build"));
+        assert_eq!(i.verdict, Verdict::YourCall, "{p}: {:?}", i.why);
+    }
+    // Git tracks a file in it.
+    h.android(r"Codex\e");
+    h.git(r"Codex\e", &["add", "-f", "app/build/todo.txt"]);
+    assert_eq!(h.item(r"Codex\e\app\build").verdict, Verdict::Keep);
+    // Only the name fits.
+    h.put(r"Codex\f\build.gradle", "");
+    h.put(r"Codex\f\.gitignore", "build\n");
+    h.commit(r"Codex\f");
+    h.big(r"Codex\f\build\photos\me.jpg");
+    let i = h.item(r"Codex\f\build");
+    assert_eq!((i.verdict, i.what), (Verdict::YourCall, "Finished builds"));
+    h.big(r"Codex\g\build\intermediates\me.jpg");
+    assert!(h.find(r"Codex\g\build").is_none());
+}
+
+#[test]
+fn dotnet_obj_is_rebuildable_and_bin_is_your_call() {
+    let h = Home::new();
+    h.dotnet(r"Codex\shop");
+    for f in [r"notes\a.txt", "todo.txt"] {
+        h.put(&format!(r"Codex\shop\obj\{f}"), "mine");
+    }
+    let i = h.item(r"Codex\shop\obj");
+    assert_eq!((i.verdict, &*i.project), (Verdict::Rebuildable, "shop"));
+    assert_eq!(names(&i), ["notes", "todo.txt"]);
+    // A program can keep its database next to itself.
+    assert_eq!(h.item(r"Codex\shop\bin").verdict, Verdict::YourCall);
+
+    // Unity writes its own project files, which people don't put in Git.
+    h.dotnet(r"Codex\game");
+    h.git(r"Codex\game", &["rm", "-q", "--cached", "Shop.csproj"]);
+    h.dotnet(r"Codex\odd");
+    fs::remove_file(h.at(r"Codex\odd\obj\project.assets.json")).unwrap();
+    for p in ["game", "odd"] {
+        let i = h.item(&format!(r"Codex\{p}\obj"));
+        assert_eq!(i.verdict, Verdict::YourCall, "{p}: {:?}", i.why);
+    }
+    h.big(r"Codex\models\obj\chair.obj");
+    h.big(r"Codex\models\bin\chair.bin");
+    assert!(h.find(r"Codex\models\obj").is_none() && h.find(r"Codex\models\bin").is_none());
+}
+
+#[test]
+fn gradle_nuget_and_go_caches_are_known_by_place_and_layout() {
+    let h = Home::new();
+    let gradle = r".gradle\caches";
+    h.put(
+        &format!(r"{gradle}\CACHEDIR.TAG"),
+        "# This file is a cache directory tag created by Gradle.",
+    );
+    h.big(&format!(r"{gradle}\modules-2\files-2.1\a.jar"));
+    h.put(&format!(r"{gradle}\9.9.4\fileHashes\a.bin"), "z");
+    h.put(&format!(r"{gradle}\my-jars\a.jar"), "mine");
+    let build = r"AppData\Local\go-build";
+    h.put(
+        &format!(r"{build}\README"),
+        "This directory holds cached build artifacts from the Go build system.\n",
+    );
+    h.big(&format!(r"{build}\0a\0a11-d"));
+    h.put(&format!(r"{build}\trim.txt"), "1");
+    h.put(&format!(r"{build}\fuzz\example.com\FuzzA\1"), "found");
+    let modules = r"go\pkg\mod";
+    h.big(&format!(r"{modules}\cache\download\a.zip"));
+    h.put(&format!(r"{modules}\github.com\a\b@v1.0.0\a.go"), "z");
+    h.put(&format!(r"{modules}\notes\a.txt"), "mine");
+    let nuget = r".nuget\packages";
+    let from = |s: &str| format!("{{\r\n  \"version\": 2,\r\n  \"source\": \"{s}\"\r\n}}");
+    let web = from("https://api.nuget.org/v3/index.json");
+    h.big(&format!(r"{nuget}\left\1.0.0\left.dll"));
+    h.put(&format!(r"{nuget}\left\1.0.0\.nupkg.metadata"), &web);
+    h.put(&format!(r"{nuget}\mixed\1.0.0\.nupkg.metadata"), &web);
+    h.put(
+        &format!(r"{nuget}\mixed\1.0.1\.nupkg.metadata"),
+        from(r"D:\\my packages"),
+    );
+    h.put(&format!(r"{nuget}\old\1.0.0\old.dll"), "z");
+
+    for (place, stays) in [
+        (gradle, vec!["my-jars"]),
+        (build, vec!["fuzz"]),
+        (modules, vec!["notes"]),
+        (nuget, vec!["mixed", "old"]),
+    ] {
+        let i = h.item(place);
+        assert_eq!(i.verdict, Verdict::Rebuildable, "{place}: {:?}", i.why);
+        assert_eq!(names(&i), stays, "{place}");
+    }
+
+    // The same places, but not what these tools leave there.
+    fs::remove_file(h.at(&format!(r"{gradle}\CACHEDIR.TAG"))).unwrap();
+    h.put(&format!(r"{build}\README"), "My notes");
+    fs::remove_dir_all(h.at(&format!(r"{modules}\cache"))).unwrap();
+    h.big(&format!(r"{modules}\github.com\a\b@v1.0.0\b.go"));
+    for place in [gradle, build, modules] {
+        assert_eq!(h.item(place).verdict, Verdict::YourCall, "{place}");
+    }
+}
+
+#[test]
+fn cursor_worktrees_belong_to_their_project() {
+    let h = Home::new();
+    h.rust(r"Codex\weather");
+    for (place, who) in [
+        (r".cursor\worktrees\weather\x7k", Agent::Cursor),
+        (r".grok\worktrees\weather\fix-radar", Agent::GrokBuild),
+    ] {
+        let at = h.at(place);
+        h.git(
+            r"Codex\weather",
+            &["worktree", "add", "-q", at.to_str().unwrap()],
+        );
+        h.target(&format!(r"{place}\target"));
+        // Its own programs are no project.
+        h.site(&format!(
+            r"{}\extensions\tool",
+            place.split('\\').next().unwrap()
+        ));
+        let i = h.item(&format!(r"{place}\target"));
+        assert_eq!(
+            (i.verdict, &*i.project, i.agent),
+            (Verdict::Rebuildable, "weather", Some(who))
+        );
+    }
+    let all = h.look().1.items;
+    assert!(all.iter().all(|i| !i.path.ends_with(r"tool\node_modules")));
+
+    // Git no longer knows this one, so only its folder says whose it was.
+    let place = r".cursor\worktrees\weather\gone";
+    h.put(&format!(r"{place}\Cargo.toml"), "[package]");
+    h.target(&format!(r"{place}\target"));
+    let i = h.item(&format!(r"{place}\target"));
+    assert_eq!((&*i.project, i.agent), ("weather", Some(Agent::Cursor)));
+}
