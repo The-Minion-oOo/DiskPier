@@ -46,6 +46,9 @@ pub struct Summary {
     /// For today, the last scan and this week: whether it is known at all, and the
     /// time of the scan it was compared with.
     periods: [Option<Since>; 3],
+    /// The same for the number of days the person chose. Older files don't have it.
+    #[serde(default)]
+    own: Option<Own>,
     causes: Vec<Cause>,
     /// Bytes added in the last 7 days, going by file dates.
     added: By,
@@ -59,6 +62,13 @@ struct Since {
     at: Option<i64>,
 }
 
+/// The person's own number of days, as it was during the scan.
+#[derive(Serialize, Deserialize)]
+struct Own {
+    days: u8,
+    at: Option<i64>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Cause {
     /// Its number in this scan.
@@ -67,6 +77,9 @@ struct Cause {
     size: u64,
     by: By,
     grown: [i64; 3],
+    /// Growth in the number of days in [`Own`].
+    #[serde(default)]
+    own: i64,
     /// Bytes by age of the files in days, without the zeroes at the end.
     days: Vec<u64>,
 }
@@ -104,6 +117,7 @@ pub struct Row<'a> {
     name: &'a str,
     size: u64,
     week: u64,
+    by: By,
     verdict: usize,
     /// Whether there are folders in it to list.
     more: bool,
@@ -123,7 +137,7 @@ impl Results {
         drive: char,
         scan: &Scan,
         report: &Report,
-        periods: [Option<Period>; 3],
+        (periods, days): ([Option<Period>; 4], u8),
         space: Space,
     ) -> Self {
         let count = scan.folders.len();
@@ -133,6 +147,7 @@ impl Results {
         for item in &report.items {
             own_label[item.folder as usize] = Some(item.verdict as usize);
         }
+        let grown = |p: usize, id: u32| periods[p].as_ref().map_or(0, |p| p.grown[id as usize]);
         let mut causes: Vec<Cause> = (0u32..)
             .zip(&report.causes)
             .map(|(id, name)| Cause {
@@ -140,8 +155,8 @@ impl Results {
                 name: name.clone(),
                 size: 0,
                 by: [0; 3],
-                grown: [0, 1, 2]
-                    .map(|p: usize| periods[p].as_ref().map_or(0, |p| p.grown[id as usize])),
+                grown: [0, 1, 2].map(|p| grown(p, id)),
+                own: grown(3, id),
                 days: Vec::new(),
             })
             .collect();
@@ -174,7 +189,7 @@ impl Results {
             let below = by[i];
             by[up].iter_mut().zip(below).for_each(|(sum, b)| *sum += b);
         }
-        causes.retain(|c| c.size > 0 || c.grown != [0; 3]);
+        causes.retain(|c| c.size > 0 || c.grown != [0; 3] || c.own != 0);
 
         let mut index = vec![0u32; count];
         let mut tree = Vec::new();
@@ -222,6 +237,7 @@ impl Results {
                 gone: false,
             })
             .collect();
+        let [today, last, week, own] = periods;
         let summary = Summary {
             at: scan.at,
             drive,
@@ -232,7 +248,8 @@ impl Results {
             folders: count as u64,
             hidden: (space.total - space.free).saturating_sub(scan.folders[0].total),
             refused: scan.folders.iter().filter(|f| f.unreadable).count() as u64,
-            periods: periods.map(|p| p.map(|p| Since { at: p.since })),
+            periods: [today, last, week].map(|p| p.map(|p| Since { at: p.since })),
+            own: own.map(|p| Own { days, at: p.since }),
             causes,
             added,
             ready: 0,
@@ -345,6 +362,7 @@ impl Results {
             name: &n.name,
             size: n.size,
             week: n.week,
+            by: n.by,
             verdict,
             more: below.any(|c| c.parent as usize == id),
             path: None,
@@ -428,8 +446,8 @@ mod tests {
             home,
         };
         let report = report(&found, &places);
-        let periods = history::periods(&found, &report, &top.join("none"), "X");
-        let results = Results::new('X', &found, &report, periods, space(&top).unwrap());
+        let periods = history::periods(&found, &report, &top.join("none"), "X", 30);
+        let results = Results::new('X', &found, &report, (periods, 30), space(&top).unwrap());
         (top, results)
     }
 
@@ -450,6 +468,12 @@ mod tests {
         assert_eq!(results.tree[0].week, whole);
         assert_eq!(results.summary.added.iter().sum::<u64>(), whole);
         assert!(results.summary.periods[1].is_none());
+        let own = results.summary.own.as_ref().unwrap();
+        assert_eq!((own.days, own.at), (30, None));
+        assert_eq!(
+            results.summary.causes.iter().map(|c| c.own).sum::<i64>(),
+            whole as i64
+        );
 
         let file = top.join("results.json");
         results.save(&file).unwrap();
@@ -458,6 +482,13 @@ mod tests {
             serde_json::to_string(&again).unwrap(),
             serde_json::to_string(&results).unwrap()
         );
+        // A file from before there was a choice of days.
+        let mut old: serde_json::Value = serde_json::to_value(&results).unwrap();
+        old.as_object_mut().unwrap().remove("own");
+        old["causes"][0].as_object_mut().unwrap().remove("own");
+        fs::write(&file, old.to_string()).unwrap();
+        assert!(Results::load(&file).unwrap().summary.own.is_none());
+        results.save(&file).unwrap();
         for bad in [
             "",
             "{}",

@@ -48,7 +48,7 @@ own `target` or `node_modules`, and nobody cleans up afterwards. Windows calls i
 
 <table>
   <tr>
-    <td align="center" valign="top" width="33%"><img src="docs/images/icons/growth.svg" width="28" height="28" alt=""><br><b>Growth, not only size</b><br>Compare today with your last scan or last week. Big and unchanged isn't the problem.</td>
+    <td align="center" valign="top" width="33%"><img src="docs/images/icons/growth.svg" width="28" height="28" alt=""><br><b>Growth, not only size</b><br>Compare today with your last scan, last week or any number of days. Big and unchanged isn't the problem.</td>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/branch.svg" width="28" height="28" alt=""><br><b>Worktrees counted together</b><br>Agent worktrees from Claude Code and Codex count for the project they belong to.</td>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/calendar.svg" width="28" height="28" alt=""><br><b>Days until it's full</b><br>This week's pace says how long the free space lasts.</td>
   </tr>
@@ -59,7 +59,7 @@ can go.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-map-dark.webp">
-  <img src="docs/images/readme-map-light.webp" alt="The folder map with made-up data. Green folders can mostly be rebuilt, orange ones are your call, and grey ones are kept." width="100%">
+  <img src="docs/images/readme-map-light.webp" alt="The folder map with made-up data. Green is what can be rebuilt, orange is your call, and grey is kept." width="100%">
 </picture>
 
 ## Clear it without guessing

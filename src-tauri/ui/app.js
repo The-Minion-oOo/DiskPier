@@ -12,7 +12,12 @@ const h = (text, ...values) => new Html(text.reduce((out, t, i) => out + part(va
 // ---- Words and numbers
 const TB = 2 ** 40, GB = 2 ** 30, MB = 2 ** 20, DAYS = 182;
 const VERDICT = ["Rebuildable", "Your call", "Keep"];
-const PERIOD = ["today", "since your last scan", "this week"];
+const PERIOD = ["today", "since your last scan", "this week"], OWN = 3;
+const during = (p, n = settings.days) => PERIOD[p] ?? `in the last ${n} days`;
+// Growth over a period. The person's own number of days is measured by the next scan. Until
+// then, and for any other number, file dates have to do.
+const measured = (p, n = settings.days) => (p !== OWN ? S.periods[p]?.at : S.own?.days === n ? S.own.at : null) ?? null;
+const grown = (c, p, n = settings.days) => (p !== OWN ? c.grown[p] : measured(p, n) ? c.own : sum(c.days.slice(0, n)));
 const sum = (list, f = (x) => x) => list.reduce((s, x) => s + f(x), 0);
 const size = (b) => {
   const n = Math.abs(b) / GB;
@@ -54,6 +59,7 @@ const mostly = (by) => by.indexOf(Math.max(...by));
 let S = null;            // the last scan's summary
 let settings, drive, drives = [], clears, startup, practice, version, cleared = [];
 let view = "home", from = "home", cause = null, period = 2, chart = "days";
+let one = null;         // a day chosen in the chart, as days before the scan
 let items = [], picked = new Set(), why = new Set();
 let layout = "list", query = "", found = null, open = new Set([0]), kids = new Map(), top_ = null, mapAt = [];
 let scanning = null;     // null, or { folders, labels, stopping }
@@ -101,11 +107,11 @@ const inDays = (ago, c) => c.days[ago] ?? 0;
 const tipFor = (ago) => {
   const big = S.causes.filter((c) => inDays(ago, c) >= 50 * MB).sort((a, b) => inDays(ago, b) - inDays(ago, a));
   return `${day(ago, { weekday: "short", month: "short", day: "numeric" })}: ${size(S.day[ago])}\n`
-    + big.slice(0, 4).map((c) => `${c.name}  ${size(inDays(ago, c))}`).join("\n");
+    + [...big.slice(0, 4).map((c) => `${c.name}  ${size(inDays(ago, c))}`), S.day[ago] >= MB && ago !== one && "Click to list everything"].filter(Boolean).join("\n");
 };
 // How many of the chart's days a period covers.
 const midnight = (at) => new Date(at * 1000).setHours(0, 0, 0, 0);
-const days = (p) => (p === 0 ? 1 : p === 2 ? 7 : Math.min(30, Math.round((midnight(S.at) - midnight(S.periods[1]?.at ?? S.at)) / 864e5) + 1));
+const days = (p) => (p === OWN ? settings.days : p === 0 ? 1 : p === 2 ? 7 : Math.min(30, Math.round((midnight(S.at) - midnight(S.periods[1]?.at ?? S.at)) / 864e5) + 1));
 const bars = () => {
   if (!S.day.slice(0, 30).some((b) => b > 0)) return h`<p class="mute">Nothing that is still there was added in these 30 days.</p>`;
   const most = Math.max(...S.day.slice(0, 30), MB);
@@ -116,10 +122,10 @@ const bars = () => {
   const marked = days(period);
   const name = (n) => `${+(n * step).toFixed(1)} ${unit === TB ? "TB" : unit === GB ? "GB" : "MB"}`;
   return h`<div class="plot num">${Array.from({ length: lines + 1 }, (_, n) => h`<hr style="bottom:${(n / lines) * 100}%"><em style="bottom:${(n / lines) * 100}%">${name(n)}</em>`)}
-<div class="cols" tabindex="0" role="group" data-days="30" aria-label="Added each day for 30 days. The most in one day was ${size(most)}. Use the arrow keys to read each day.">${Array.from({ length: 30 }, (_, i) => {
+<div class="cols" tabindex="0" role="group" data-days="30" aria-label="Added each day for 30 days. The most in one day was ${size(most)}. Use the arrow keys to read each day, and Enter to list what was added on it.">${Array.from({ length: 30 }, (_, i) => {
     const ago = 29 - i, other = S.day[ago] - sum(shown, (c) => inDays(ago, c));
     const piece = (bytes, colour) => bytes / top >= 0.003 && h`<i style="height:${(bytes / top) * 100}%;background:${colour}"></i>`;
-    return h`<div class="col${ago >= marked ? " off" : ""}" data-ago="${ago}">${piece(other, "var(--c0)")}${shown.map((c) => piece(inDays(ago, c), tone(c)))}${ago % 7 === 0 && h`<span>${ago || !isToday() ? day(ago) : "Today"}</span>`}</div>`;
+    return h`<div class="col${ago >= marked ? " off" : ""}${ago === one ? " sel" : ""}" data-ago="${ago}">${piece(other, "var(--c0)")}${shown.map((c) => piece(inDays(ago, c), tone(c)))}${ago % 7 === 0 && h`<span>${ago || !isToday() ? day(ago) : "Today"}</span>`}</div>`;
   })}</div></div>
 <div class="legend">${[...shown].reverse().map((c) => h`<span><i class="dot" style="background:${tone(c)}"></i>${c.name}</span>`)}<span><i class="dot"></i>Everything else</span></div>`;
 };
@@ -136,7 +142,7 @@ const heat = () => {
     last = month;
   }
   if (months[1]?.[0] < 3) months.shift();
-  return h`<div class="heat" tabindex="0" role="group" data-days="${DAYS}" aria-label="Added each day for 26 weeks. The most in one day was ${size(Math.max(...S.day))}. Use the arrow keys to read each day.">${Array(gap).fill(h`<i class="x"></i>`)}${Array.from({ length: DAYS }, (_, i) => h`<i class="l${level(S.day[DAYS - 1 - i])}" data-ago="${DAYS - 1 - i}"></i>`)}</div>
+  return h`<div class="heat" tabindex="0" role="group" data-days="${DAYS}" aria-label="Added each day for 26 weeks. The most in one day was ${size(Math.max(...S.day))}. Use the arrow keys to read each day, and Enter to list what was added on it.">${Array(gap).fill(h`<i class="x"></i>`)}${Array.from({ length: DAYS }, (_, i) => h`<i class="l${level(S.day[DAYS - 1 - i])}${DAYS - 1 - i === one ? " sel" : ""}" data-ago="${DAYS - 1 - i}"></i>`)}</div>
 <div class="months">${months.map(([w, m]) => h`<span style="left:${(w / weeks) * 100}%">${m}</span>`)}</div>`;
 };
 const spark = (c) => {
@@ -147,25 +153,28 @@ const spark = (c) => {
 };
 let all = false;
 const home = () => {
-  const since = S.periods[period], measured = since?.at != null;
-  const moved = S.causes.filter((c) => Math.abs(c.grown[period]) >= 50 * MB).sort((a, b) => b.grown[period] - a.grown[period]);
-  const total = sum(S.causes, (c) => c.grown[period]), first = moved[0], left = full();
-  const most = Math.max(...moved.map((c) => Math.abs(c.grown[period])), MB);
+  const since = measured(period), by = (c) => grown(c, period);
+  const moved = S.causes.filter((c) => Math.abs(by(c)) >= 50 * MB).sort((a, b) => by(b) - by(a));
+  const total = sum(S.causes, by), first = moved[0], left = full();
+  const most = Math.max(...moved.map((c) => Math.abs(by(c))), MB);
   const n = days(period);
   const peak = S.day.slice(0, n).reduce((best, b, i, a) => (b > a[best] ? i : best), 0);
-  const title = first?.grown[period] > 0 ? `${first.name} ${measured ? "grew by" : "added"} ${size(first.grown[period])} ${PERIOD[period]}.` : `Nothing grew much ${PERIOD[period]}.`;
+  const title = first && by(first) > 0 ? `${first.name} ${since ? "grew by" : "added"} ${size(by(first))} ${during(period)}.` : `Nothing grew much ${during(period)}.`;
   const pace = left == null ? `At this week's pace, ${S.drive}: isn't filling up.` : `At this week's pace, ${S.drive}: is full in ${left > 365 ? "over a year" : "about " + fullIn(left)}.`;
   const old = isOld() ? `This scan is from ${when(S.at)}, so “today” and “this week” mean then. ` : "";
-  const how = old + (measured ? `Compared with your scan ${when(since.at)}.` : "Estimated from file dates until there are older scans to compare with.");
-  const rows = all ? moved : moved.slice(0, 10);
+  const how = old + (since ? `Compared with your scan ${when(since)}.` : period === OWN && S.own?.days !== settings.days ? "Estimated from file dates. The next scan compares with an older one if it can." : "Estimated from file dates until there are older scans to compare with.");
+  // The list below the chart: what changed in the period, or what was added on a chosen day.
+  const daily = one != null, value = daily ? (c) => inDays(one, c) : by;
+  const listed = daily ? S.causes.filter((c) => value(c) >= MB).sort((a, b) => value(b) - value(a)) : moved;
+  const longest = daily ? Math.max(...listed.map(value), MB) : most, rows = all ? listed : listed.slice(0, 10);
   const totals = sum(S.added);
   return h`<div class="pad"><div class="lead"><div><h1>${title}</h1><p>${pace} ${how}</p></div>
-<div class="seg" role="group" aria-label="Period">${["Today", "Since last scan", "This week"].map((t, i) => S.periods[i] && h`<button data-period="${i}" aria-pressed="${String(period === i)}">${t}</button>`)}</div></div>
+<div class="seg" role="group" aria-label="Period">${["Today", "Since last scan", "This week"].map((t, i) => S.periods[i] && h`<button data-period="${i}" aria-pressed="${String(period === i)}">${t}</button>`)}${period === OWN ? h`<label class="own">Last <input type="number" id="days" min="2" max="${DAYS}" step="1" value="${settings.days}" aria-label="Number of days, from 2 to ${DAYS}"> days</label>` : h`<button data-period="${OWN}" title="Choose your own number of days">${settings.days} days…</button>`}</div></div>
 <div class="strip num">
-<div><b>${change(total)}</b><span>${PERIOD[period]}</span></div>
+<div><b>${change(total)}</b><span>${during(period)}</span></div>
 <div><b>${size(S.free)}</b><span>free of ${size(S.total)}</span></div>
 <div><b>${fullIn(left)}</b><span>${left == null ? "at this week's pace" : `until ${S.drive}: is full${isOld() ? `, as of ${day(0)}` : ""}`}</span></div>
-<div><b>${size(S.day[peak])}</b><span>${!S.day[peak] ? "most in one day" : n === 1 ? "added so far today" : "busiest day: " + (peak ? day(peak, n === 7 ? { weekday: "long" } : undefined) : "today")}</span></div></div>
+<div><b>${size(S.day[peak])}</b><span>${!S.day[peak] ? "most in one day" : n === 1 ? "added so far today" : "busiest day: " + (peak ? day(peak, n <= 7 ? { weekday: "long" } : undefined) : "today")}</span></div></div>
 <div class="home"><section class="ch"><div class="sh"><h2>${chart === "days" ? "Added each day and still on disk" : "Added in the last 26 weeks"}</h2>${chart === "weeks" && h`<div class="scale" aria-hidden="true">Less<i></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i>More</div>`}
 <div class="seg" role="group" aria-label="Chart"><button data-chart="days" aria-pressed="${String(chart === "days")}">30 days</button><button data-chart="weeks" aria-pressed="${String(chart === "weeks")}">26 weeks</button></div></div>${chart === "days" ? bars() : heat()}</section>
 <aside class="side"><div class="sh"><h2>${can() ? "Ready to clear" : "Can be rebuilt"}</h2><b class="num">${size(S.ready)}</b></div>
@@ -173,10 +182,18 @@ const home = () => {
 ${S.top.length > 0 && h`<button class="btn pri" data-review="all">${can() ? "Review" : "See the list"}</button>`}
 <section><h2>What was added this week</h2><div class="split" aria-hidden="true">${S.added.map((b, v) => b / totals > 0.002 && h`<i style="flex:${b / totals};background:var(--v${v})"></i>`)}</div>
 ${S.added.map((b, v) => h`<div class="k">${label(v)}<span class="gb">${size(b)}</span><span class="gb mute">${percent(b, totals)}</span></div>`)}</section></aside>
-<section class="st"><div class="rw th"><span></span><span>Project or source</span><span>26 weeks</span><span></span><span class="gb">Size</span><span class="gb">Change</span><span>Mostly</span></div>
-${rows.map((c) => h`<button class="rw" data-review="${c.id}"><i class="dot" style="background:${tone(c)}"></i><b title="${c.name}">${c.name}</b>${spark(c)}<span class="hb"><i style="width:${(Math.abs(c.grown[period]) / most) * 100}%;background:${tone(c)}"></i></span><span class="gb mute">${size(c.size)}</span><span class="gb">${change(c.grown[period])}</span>${label(mostly(c.by))}</button>`)}
-${moved.length > rows.length && h`<button class="lnk" data-do="all" data-after="${rows.length}">Show ${moved.length - rows.length} more</button>`}
-${!moved.length && h`<p class="mute" style="padding:12px 0">No project changed by more than 50 MB.</p>`}</section></div></div>`;
+<section class="st">${daily && h`<div class="sh day"><h2>Added ${one || !isToday() ? `on ${day(one, { weekday: "long", month: "long", day: "numeric" })}` : "today"}: ${size(S.day[one])}</h2><button class="lnk" data-do="period">Show ${during(period)} again</button></div>`}<div class="rw th"><span></span><span>Project or source</span><span>26 weeks</span><span></span><span class="gb">Size</span><span class="gb">${daily ? "Added" : "Change"}</span><span>Mostly</span></div>
+${rows.map((c) => h`<button class="rw" data-review="${c.id}"><i class="dot" style="background:${tone(c)}"></i><b title="${c.name}">${c.name}</b>${spark(c)}<span class="hb"><i style="width:${(Math.abs(value(c)) / longest) * 100}%;background:${tone(c)}"></i></span><span class="gb mute">${size(c.size)}</span><span class="gb">${change(value(c))}</span>${label(mostly(c.by))}</button>`)}
+${listed.length > rows.length && h`<button class="lnk" data-do="all" data-after="${rows.length}">Show ${listed.length - rows.length} more</button>`}
+${daily && listed.length > 0 && h`<p class="mute sm" style="padding:10px 0">Only files that are still there count.</p>`}${!listed.length && h`<p class="mute" style="padding:12px 0">${daily ? "Nothing of 1 MB or more that is still there was added on this day." : "No project changed by more than 50 MB."}</p>`}</section></div></div>`;
+};
+
+const chooseDay = (ago) => {
+  one = ago === one ? null : ago;
+  all = false;
+  draw("[data-days]");
+  if (one != null) $(`[data-days] [data-ago="${one}"]`)?.classList.add("at");
+  $(".st .rw")?.scrollIntoView({ block: "nearest" });
 };
 
 // ---- One cause, or everything that can be cleared
@@ -356,11 +373,14 @@ const inside = async (id) => {
   return kids.get(id);
 };
 const ARROW = h`<svg viewBox="0 0 10 10"><path d="M3 1l4 4-4 4"/></svg>`;
-const line = (r, depth, isOpen) => h`<div class="fr">${((row) => isOpen != null && r.more ? h`<button class="tr" data-folder="${r.id}" title="${r.name}" aria-expanded="${String(isOpen)}">${row}</button>` : h`<div class="tr" title="${r.path ?? r.name}">${row}</div>`)(h`<span class="n" style="padding-left:min(${depth * 18}px,28vw)"><span class="c">${isOpen != null && r.more && ARROW}</span>${r.path ?? r.name}</span>${label(r.verdict)}<span class="gb"><b>${size(r.size)}</b></span><span class="gb mute">${change(r.week)}</span>`)}<button class="btn" data-open="${r.id}" aria-label="Show ${r.name} in File Explorer">Show</button></div>`;
-const loose = (bytes, depth, name) => h`<div class="fr"><div class="tr"><span class="n mute" style="padding-left:calc(min(${depth * 18}px,28vw) + 21px)">${name}</span><span></span><span class="gb mute">${size(bytes)}</span><span></span></div><span></span></div>`;
-const branch = (r, depth) => {
+// The lines from a folder to what is in it. `more` says for each level whether another row follows there.
+const lines = (more, isOpen) => h`${more.map((on, k) => { const end = k === more.length - 1; return (on || end) && h`<i class="ln${end ? " to" : ""}${on ? "" : " end"}" style="left:calc(min(${k * 18}px,28vw) + 9px)"></i>`; })}${isOpen && h`<i class="ln from" style="left:calc(min(${more.length * 18}px,28vw) + 9px)"></i>`}`;
+const line = (r, depth, isOpen, more = []) => h`<div class="fr">${((row) => isOpen != null && r.more ? h`<button class="tr" data-folder="${r.id}" title="${r.name}" aria-expanded="${String(isOpen)}">${row}</button>` : h`<div class="tr" title="${r.path ?? r.name}">${row}</div>`)(h`<span class="n" style="padding-left:min(${depth * 18}px,28vw)">${lines(more, isOpen && kids.get(r.id))}<span class="c">${isOpen != null && r.more && ARROW}</span>${r.path ?? r.name}</span>${label(r.verdict)}<span class="gb"><b>${size(r.size)}</b></span><span class="gb mute">${change(r.week)}</span>`)}<button class="btn" data-open="${r.id}" aria-label="Show ${r.name} in File Explorer">Show</button></div>`;
+const loose = (bytes, depth, name, more = []) => h`<div class="fr"><div class="tr"><span class="n mute" style="padding-left:calc(min(${depth * 18}px,28vw) + 21px)">${lines(more)}${name}</span><span></span><span class="gb mute">${size(bytes)}</span><span></span></div><span></span></div>`;
+const branch = (r, depth, more = []) => {
   const isOpen = open.has(r.id), got = kids.get(r.id);
-  return h`${line(r, depth, isOpen)}${isOpen && got && h`${got.rows.map((x) => branch(x, depth + 1))}${got.rest >= MB && loose(got.rest, depth + 1, "Files and small folders")}`}`;
+  const others = got?.rest >= MB;
+  return h`${line(r, depth, isOpen, more)}${isOpen && got && h`${got.rows.map((x, i) => branch(x, depth + 1, [...more, others || i < got.rows.length - 1]))}${others && loose(got.rest, depth + 1, "Files and small folders", [...more, false])}`}`;
 };
 const list = () => {
   const head = h`<div class="fr"><div class="tr h"><span>Folder</span><span>Mostly</span><span class="gb">Size</span><span class="gb">This week</span></div><span></span></div>`;
@@ -369,7 +389,7 @@ const list = () => {
 };
 const folders = () => h`<div class="pad"><h1>Folders</h1><div class="bar"><div class="seg" role="group" aria-label="View"><button data-layout="list" aria-pressed="${String(layout === "list")}">List</button><button data-layout="map" aria-pressed="${String(layout === "map")}">Map</button></div>
 ${layout === "list" && h`<input type="search" id="find" aria-label="Find a folder" placeholder="Find a folder" value="${query}">`}</div>
-<div id="folders">${layout === "list" ? list() : h`<p style="margin-bottom:8px">${mapAt.map((r, i) => i < mapAt.length - 1 ? h`<button class="lnk" data-up="${i}">${r.name}</button> › ` : h`<b>${r.name}</b> <span class="mute">${size(r.size)}</span>`)}</p><div id="map"></div><div class="key">${VERDICT.map((_, v) => label(v))}<span class="sm">Coloured by what most of the folder is. Choose a folder to go in.</span></div>`}</div></div>`;
+<div id="folders">${layout === "list" ? list() : h`<p style="margin-bottom:8px">${mapAt.map((r, i) => i < mapAt.length - 1 ? h`<button class="lnk" data-up="${i}">${r.name}</button> › ` : h`<b>${r.name}</b> <span class="mute">${size(r.size)}</span>`)}</p><div id="map"></div><div class="key">${VERDICT.map((_, v) => label(v))}<span class="sm">The colors show how much of each folder that is. Choose a folder to go in.</span></div>`}</div></div>`;
 // Fills a rectangle with pieces that are as square as possible, biggest first.
 const squares = (all, x, y, w, hh) => {
   const out = [];
@@ -406,10 +426,13 @@ const into = async (r) => {
 const drawMap = () => {
   const box = $("#map"), here = mapAt.at(-1), got = here && kids.get(here.id);
   if (!box || !got) return;
-  const pieces = [...got.rows, { name: "Files and small folders", size: got.rest }].sort((a, b) => b.size - a.size);
+  const pieces = [...got.rows, { name: "Files and small folders", size: got.rest, by: [0, 0, got.rest] }].sort((a, b) => b.size - a.size);
+  // A folder is painted with what is in it, so what can go shows from the outside too.
+  const paint = ({ size: all, by }) => { let to = 0; return `background:linear-gradient(to right,${by.map((b, v) => { const from = to; to += (b / all) * 100; return b > 0 && `var(--t${v}) ${from}% ${to}%`; }).filter(Boolean).join(",")})`; };
+  const inWords = (n) => n.by.map((b, v) => b >= MB && b / n.size >= 0.005 && `${size(b)} ${VERDICT[v]}`).filter(Boolean).join(", ");
   box.innerHTML = h`${squares(pieces, 0, 0, box.clientWidth, box.clientHeight).map(([n, x, y, w, t]) => {
-    const tiny = w < 50 || t < 34, place = `left:${x}px;top:${y}px;width:${Math.max(2, w - 2)}px;height:${Math.max(2, t - 2)}px`;
-    const text = !tiny && h`<b class="v v${n.verdict ?? 2}">${n.name}</b>${t > 52 && h`<span>${size(n.size)}</span>`}`, tip = `${n.name}: ${size(n.size)}, ${n.verdict == null ? "a mix" : VERDICT[n.verdict]}`;
+    const tiny = w < 50 || t < 34, place = `left:${x}px;top:${y}px;width:${Math.max(2, w - 2)}px;height:${Math.max(2, t - 2)}px;${paint(n)}`;
+    const text = !tiny && h`<b class="v v${n.verdict ?? 2}">${n.name}</b>${t > 52 && h`<span>${size(n.size)}</span>`}`, tip = `${n.name}: ${size(n.size)}${n.verdict == null ? "" : ` (${inWords(n)})`}`;
     return n.more && w > 10 && t > 10 ? h`<button class="tile v${n.verdict}${tiny ? " tiny" : ""}" data-tile="${n.id}" title="${tip}" aria-label="${tip}" style="${place}">${text}</button>`
       : h`<div class="tile v${n.verdict ?? 2}${tiny ? " tiny" : ""}" title="${tip}" style="${place}">${text}</div>`;
   })}`.text;
@@ -490,15 +513,15 @@ const parts = (c) => `${c.by[0] < MB ? "Nothing in it is known to be rebuildable
 const ANSWERS = {
   full: () => { const left = full(); return h`<p>${left == null ? `At this week's pace, ${S.drive}: isn't filling up.` : `At this week's pace, ${S.drive}: is full in ${left > 365 ? "over a year" : "about " + fullIn(left)}.`} It has ${size(S.free)} free.${isOld() && ` That was so ${when(S.at)}, when it was last scanned.`}</p>`; },
   free: () => h`<p>${S.drive}: has ${size(S.free)} free of ${size(S.total)}.</p>`,
-  grew: ({ named, period, other }) => {
-    const p = S.periods[period] ? period : 2, guess = (S.periods[p]?.at == null ? " This is estimated from file dates." : "") + (other ? " I can only look at today, this week and the time since your last scan." : "");
-    if (named.length) return h`${named.map((c) => h`<p><b>${c.name}</b> ${c.grown[p] <= -MB ? `shrank by ${size(c.grown[p])}` : c.grown[p] >= MB ? `grew by ${size(c.grown[p])}` : "didn't change much"} ${PERIOD[p]}. It is ${size(c.size)} now, of which ${size(c.by[0])} can be rebuilt.</p>`)}${guess && h`<p>${guess}</p>`}${seeAll(named)}`;
-    const most = S.causes.filter((c) => c.grown[p] >= 50 * MB).sort((a, b) => b.grown[p] - a.grown[p]).slice(0, 5);
-    return most.length ? h`<p>These grew the most ${PERIOD[p]}.${guess}</p>${table(most.map((c) => [c.name, change(c.grown[p]), label(mostly(c.by))]))}${see(most[0].id, `Look at ${most[0].name}`)}` : h`<p>Nothing grew by more than 50 MB ${PERIOD[p]}.${guess}</p>`;
+  grew: ({ named, period, days: n, other }) => {
+    const p = n ? OWN : S.periods[period] ? period : 2, by = (c) => grown(c, p, n), then = during(p, n), guess = (measured(p, n) ? "" : " This is estimated from file dates.") + (other ? ` I can look at today, this week, the time since your last scan, or a number of days up to ${DAYS}.` : "");
+    if (named.length) return h`${named.map((c) => h`<p><b>${c.name}</b> ${by(c) <= -MB ? `shrank by ${size(by(c))}` : by(c) >= MB ? `grew by ${size(by(c))}` : "didn't change much"} ${then}. It is ${size(c.size)} now, of which ${size(c.by[0])} can be rebuilt.</p>`)}${guess && h`<p>${guess}</p>`}${seeAll(named)}`;
+    const most = S.causes.filter((c) => by(c) >= 50 * MB).sort((a, b) => by(b) - by(a)).slice(0, 5);
+    return most.length ? h`<p>These grew the most ${then}.${guess}</p>${table(most.map((c) => [c.name, change(by(c)), label(mostly(c.by))]))}${see(most[0].id, `Look at ${most[0].name}`)}` : h`<p>Nothing grew by more than 50 MB ${then}.${guess}</p>`;
   },
-  shrank: ({ period }) => {
-    const p = S.periods[period] ? period : 2, less = S.causes.filter((c) => c.grown[p] <= -50 * MB).sort((a, b) => a.grown[p] - b.grown[p]).slice(0, 5);
-    return less.length ? h`<p>These shrank the most ${PERIOD[p]}.</p>${table(less.map((c) => [c.name, change(c.grown[p]), label(mostly(c.by))]))}` : h`<p>Nothing is known to have shrunk by more than 50 MB ${PERIOD[p]}.${S.periods[p]?.at == null && " I can only tell once there are older scans to compare with."}</p>`;
+  shrank: ({ period, days: n }) => {
+    const p = n ? OWN : S.periods[period] ? period : 2, by = (c) => grown(c, p, n), then = during(p, n), less = S.causes.filter((c) => by(c) <= -50 * MB).sort((a, b) => by(a) - by(b)).slice(0, 5);
+    return less.length ? h`<p>These shrank the most ${then}.</p>${table(less.map((c) => [c.name, change(by(c)), label(mostly(c.by))]))}` : h`<p>Nothing is known to have shrunk by more than 50 MB ${then}.${!measured(p, n) && " I can only tell once there are older scans to compare with."}</p>`;
   },
   clear: () => S.ready ? h`<p>${size(S.ready)} can be rebuilt${can() ? ", so it can be cleared" : `. DiskPier only clears folders ${ONLY()}`}. These are the biggest.</p>${table(names(S.top).map((n, k) => [n, size(S.top[k].size), label(0)]))}${see("all")}` : h`<p>Nothing that DiskPier knows can be rebuilt is left on ${S.drive}:.</p>`,
   safe: ({ named, thing, path }) => named.length ? h`${named.map((c) => h`<p><b>${c.name}</b> is ${size(c.size)}. ${parts(c)}</p>`)}${seeAll(named)}` : places(thing, path),
@@ -587,9 +610,9 @@ const take = (summary) => {
   if (!S) return;
   S.day = Array.from({ length: DAYS }, (_, ago) => sum(S.causes, (c) => inDays(ago, c)));
   S.colour = colours();
-  if (!S.periods[period]) period = 2;
+  if (period !== OWN && !S.periods[period]) period = 2;
   // Numbers from the scan before mean nothing now.
-  items = []; picked.clear(); why.clear(); kids.clear(); open = new Set([0]); top_ = null; mapAt = []; found = null; query = ""; cause = null;
+  one = null; items = []; picked.clear(); why.clear(); kids.clear(); open = new Set([0]); top_ = null; mapAt = []; found = null; query = ""; cause = null;
   if (view === "review") view = "home";
 };
 const scan = () => { if (!scanning) scanRun = runScan(); return scanRun; };
@@ -639,6 +662,10 @@ const held = () => {
       box.value = ""; box.value = text;
     };
   }
+  if (e.id === "days") {
+    const text = e.value;
+    return () => { const box = $("#days"); if (!box) return; box.focus({ preventScroll: true }); box.value = ""; box.value = text; };
+  }
   const kind = ["set", "on", "period", "chart", "layout", "themeIs", "do"].find((k) => k in e.dataset);
   const same = e.id && !e.dataset.pick ? `#${e.id}` : kind && `[data-${kind.replace("I", "-i")}="${e.dataset[kind]}"]`;
   const place = e.type === "text" || e.type === "search" ? [e.value, e.selectionStart, e.selectionEnd] : null;
@@ -668,6 +695,7 @@ const go = async (to, which = null, focus = true) => {
   if (to !== view) touched.clear();
   if (to === "review" && view !== "review") from = view;
   view = to;
+  if (to !== "review") one = null;
   if (to === "review") {
     cause = which;
     items = (await ask("review", { cause })) ?? [];
@@ -718,12 +746,19 @@ const save = async () => {
 };
 
 document.addEventListener("click", async (e) => {
+  const mark = e.target.closest("[data-days] [data-ago]");
+  if (mark) { $("#tip").hidden = true; return chooseDay(+mark.dataset.ago); }
   const b = e.target.closest("button");
   if (!b || b.disabled || b.ariaDisabled === "true") return;
   const d = b.dataset;
   if (d.view) go(d.view);
   else if (d.review) go("review", d.review === "all" ? null : +d.review);
-  else if (d.period) { period = +d.period; all = false; draw(`[data-period="${d.period}"]`); }
+  else if (d.period) {
+    period = settings.period = +d.period; all = false; one = null;
+    draw(period === OWN ? "#days" : `[data-period="${d.period}"]`);
+    if (period === OWN) $("#days").select();
+    save();
+  }
   else if (d.chart) { chart = d.chart; draw(`[data-chart="${d.chart}"]`); }
   else if (d.why) { const id = +d.why; why.has(id) ? why.delete(id) : why.add(id); draw(`[data-why="${id}"]`); }
   else if (d.show) ask("show", { item: +d.show });
@@ -743,6 +778,7 @@ document.addEventListener("click", async (e) => {
   else if (d.do === "scan") scan();
   // The second click of a double-click on Scan again lands on this button.
   else if (d.do === "stop") { if (Date.now() - scanning?.since > 500) stopScan(); }
+  else if (d.do === "period") { one = null; all = false; draw("[data-days]"); }
   else if (d.do === "all") { all = true; draw(); document.querySelectorAll("button.rw")[+d.after]?.focus(); }
   else if (d.do === "preview") preview();
   else if (d.do === "clear") clear();
@@ -765,6 +801,11 @@ document.addEventListener("change", (e) => {
 document.addEventListener("submit", (e) => { e.preventDefault(); if (e.target.id === "ask") reply($("#question").value); });
 let typing;
 document.addEventListener("input", (e) => {
+  if (e.target.id === "days") {
+    const n = +e.target.value;
+    if (Number.isInteger(n) && n >= 2 && n <= DAYS && n !== settings.days) { settings.days = n; draw(); save(); }
+    return;
+  }
   if (e.target.id !== "find") return;
   query = e.target.value;
   clearTimeout(typing);
@@ -801,6 +842,7 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("keydown", (e) => {
   const box = e.target, days = +box.dataset?.days;
   if (!days) return;
+  if (e.key === "Enter" || e.key === " ") { const at = box.querySelector(".at"); if (at) { e.preventDefault(); chooseDay(+at.dataset.ago); } return; }
   const week = days > 30 ? 7 : 1;
   const step = { ArrowLeft: week, ArrowRight: -week, ArrowUp: 1, ArrowDown: -1 }[e.key];
   if (!step) return;
@@ -812,6 +854,7 @@ document.addEventListener("keydown", (e) => {
   tip(mark, r.right, r.top);
 });
 document.addEventListener("focusout", (e) => {
+  if (e.target.id === "days") e.target.value = settings.days;
   if (e.target.dataset?.gb) e.target.value = limitOf(e.target.dataset.gb).gb;
   if (!e.target.dataset?.days) return;
   e.target.querySelector(".at")?.classList.remove("at");
@@ -828,6 +871,7 @@ new ResizeObserver(drawMap).observe($("#main"));
   }
   ({ drive, drives, clears, startup, practice, version, cleared } = start);
   use(JSON.stringify(start.settings));
+  period = settings.period;
   $("#practice").hidden = !practice;
   theme();
   take(start.summary);

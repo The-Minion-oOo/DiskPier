@@ -107,7 +107,7 @@ fn print_growth(scan: &Scan, report: &Report, folder: &Path, volume: &str) {
     let titles = ["today", "since your last scan", "this week"];
     for (title, period) in titles
         .into_iter()
-        .zip(history::periods(scan, report, folder, volume))
+        .zip(history::periods(scan, report, folder, volume, 7))
     {
         let Some(period) = period else { continue };
         let (verb, how) = match period.since {
