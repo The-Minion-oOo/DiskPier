@@ -6,7 +6,7 @@ I checked and what I haven't.
 ## Automated checks
 
 CI on Windows runs rustfmt, Clippy with warnings denied, the Rust tests, the tests for the Ask
-page, the update messages and the release files, the documentation link check and the writing
+page, the update messages, the result of a clearing and the release files, the documentation link check and the writing
 style check. It also checks the update settings and looks for known vulnerabilities in the
 libraries. It runs on every push and pull request to `main`.
 
@@ -20,14 +20,20 @@ The Rust tests make small projects in a temporary folder and clear them. They co
 - files with two names, sparse files and read-only files;
 - folders that are open, being built, changed a moment ago or used by a running program;
 - a crash at each step, then putting the folder back or finishing;
+- files and folders that are added, changed or replaced after a crash, a second and third crash, and
+  a list that is missing, damaged or doesn't fit on the drive;
+- eight download caches in a Git project, around one, or with files that Git gets after the preview;
 - a program that is ended while it clears, and a download cache of which only a part can go;
 - administrator rights, and Windows not saying which rights there are, with a stand-in for its
   answer;
 - labels for each kind of folder, and what happens when one sign is missing;
 - limits, settings, saved scans and damaged files;
+- a clearing that worked although the new sizes couldn't be saved, or no space came back;
 - saving when the drive is full, the last write fails, or another program has the file open;
 - updates from a small server on the same PC: changed, unsigned, too big, cut off and slow
-  answers, a window that closes or opens again, and a clearing that is still going on.
+  answers, a page that is slower than the download, a click on an offer that was replaced, a window
+  that closes or opens again, and a clearing that is still going on;
+- old installers next to folders that only look like them.
 
 The drive that is full is a stand-in that takes only so many bytes. CI doesn't open the window.
 

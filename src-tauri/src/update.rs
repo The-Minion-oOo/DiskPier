@@ -119,7 +119,7 @@ fn endpoint<R: Runtime>(handle: &AppHandle<R>) -> Option<&str> {
 }
 
 /// Without a key, no installer could ever be accepted, so none is offered. That is so for
-/// every build that isn't a release.
+/// every build as long as `tauri.conf.json` has none.
 pub fn is_possible<R: Runtime>(handle: &AppHandle<R>) -> bool {
     option(handle, "pubkey").is_some_and(|k| k.as_str().is_some_and(|k| !k.is_empty()))
 }

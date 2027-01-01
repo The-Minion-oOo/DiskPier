@@ -12,7 +12,8 @@ There's no release yet. This page is how I make one. A release has four files:
 ## Two kinds of signature
 
 The **update signature** is for DiskPier itself. An installed copy has my public key in it. It
-installs an update only if the signature was made with my private key, for that version.
+installs an update only if the signature was made with my private key, for that version. Without
+a public key in `tauri.conf.json`, as now, a build never looks for updates.
 
 **Authenticode** is what Windows looks at. It needs a certificate that I don't have, so DiskPier
 isn't signed that way. SmartScreen can warn about an unknown publisher, and the update
@@ -140,7 +141,7 @@ and workflow run the files came from.
 - the signature, or the version that it was made for;
 - the download address in `latest.json`, or a second platform in it;
 - the size of the installer (below 64 MB) or of `latest.json` (below 64 kB), because DiskPier
-  refuses bigger downloads;
+  stops a bigger download before it keeps it;
 - the checksums, or a missing or extra file.
 
 It checks that the installer is an NSIS installer. It doesn't look at the program inside or

@@ -81,7 +81,7 @@ Every folder gets one of three labels, and **Why?** shows the reasons.
   <tr>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/note.svg" width="28" height="28" alt=""><br><b>Your notes stay</b><br>Did an agent save a screenshot in <code>target</code>? It stays, and the preview names it.</td>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/shield.svg" width="28" height="28" alt=""><br><b>Checked twice</b><br>Each folder is checked again right before it goes. Anything in use is skipped.</td>
-    <td align="center" valign="top" width="33%"><img src="docs/images/icons/undo.svg" width="28" height="28" alt=""><br><b>Safe if it crashes</b><br>After a crash or power cut, you can put the folder back or finish the job.</td>
+    <td align="center" valign="top" width="33%"><img src="docs/images/icons/undo.svg" width="28" height="28" alt=""><br><b>Safe if it crashes</b><br>After a crash or power cut, you can put the folder back or finish the job. Files added since then stay.</td>
   </tr>
 </table>
 

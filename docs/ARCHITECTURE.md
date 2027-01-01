@@ -45,7 +45,14 @@ leaves the old file.
 `diskpier-clean` uses them for the preview and again right before clearing. `plan.rs` keeps a
 number for each file that goes, made from its path, size and dates, and what isn't among
 those numbers is never deleted. The note on disk has their count and sum and the list of what
-stays, so finishing an interrupted clearing keeps to what was agreed.
+stays.
+
+`list.rs` does the deleting. Before the first file goes, it saves 24 bytes for each one: a number
+for its path, one for what it is, and its space. What it is includes the number that Windows gave the
+file. Each file is opened so that nobody can write to it or move it, compared with the list and deleted
+through the same handle. A folder is held open until it is empty. Finishing an interrupted
+clearing runs the same code with the saved list, so there is no other way to delete. A list
+with a wrong checksum counts as none.
 
 `Session` keeps the running programs and the Git answers for all folders of one preview, so a
 preview of many folders asks only once. The library itself refuses to work with administrator
@@ -73,7 +80,8 @@ once a day, or when you ask. If a check fails, the next one comes after an hour 
 earliest. Practice mode and builds without an update key never go online.
 
 `offers.rs` knows what is on offer and what is being installed. The page shows what it says and
-sends back two numbers, one for its window and one for the offer. Closing the window ends the
+sends back two numbers, one for its window and one for the offer. Each answer from GitHub is a new
+offer, even for the same version, so a click counts only for what the page showed. Closing the window ends the
 download and makes its number worthless, so a new window can't go on with it. An answer that
 comes late doesn't replace a newer one.
 
@@ -84,13 +92,22 @@ comes late doesn't replace a newer one.
 | Silence during the download | 30 seconds |
 | Free space needed | 200 MB |
 
+DiskPier downloads the installer itself, because Tauri's updater would keep everything it is sent.
+Each part is counted before it is kept, and the page reads the progress from one number, so nothing
+piles up if it is slow. Tauri's updater then checks the signature, and once more right before it
+starts the installer.
+
 An installer has to come from this project's releases. Its signature has to fit the public
 key in [tauri.conf.json](../src-tauri/tauri.conf.json), and it also covers the version
 number, so an older installer can't pass for a newer one. Before the installer starts, a
 scan is stopped. A clearing, its preview, its result and putting things back are never
 interrupted: the finished download waits for them.
 
-Two things these checks can't do. The updater keeps the whole installer in memory until it has
+The installer stays in the temporary folder, because it runs after DiskPier ends. `leftover.rs` notes
+its version, size, checksum and time before. The next start removes a folder only if it fits such a
+note and has nothing else in it. Without an update key, it doesn't look.
+
+Two things these checks can't do. DiskPier keeps the whole installer in memory until it has
 checked it, and then writes it to your temporary folder and starts it. A program that already runs as you
 could change it in between, but it could change DiskPier as well. And whoever controls the
 releases page can hide a new version, though not replace it.
@@ -109,12 +126,14 @@ tells it when the taskbar turns light or dark, and the icon changes with it.
 | In `%LOCALAPPDATA%\DiskPierData` | Holds |
 | --- | --- |
 | `last-scan-C.json` | The last scan of a drive |
+| `last-scan-C.stale` | Only there while that scan is out of date, so it isn't read |
 | `history\*.dph` | Compressed snapshots |
 | `settings.json`, `told.json` | Settings and limits already told |
 | `settings-damaged.json` | Settings that couldn't be read, if that ever happened |
 | `icon.png` | The picture for notifications |
 | `cleared.jsonl` | When you cleared, how much and how many places |
-| `clearing` | A lock, and folders that are being cleared |
+| `installers.json` | Only after an update, until its installer is removed |
+| `clearing` | A lock, and folders that are being cleared with a note and a list for each |
 | `clearing\practice` | The same and a history of its own, for practice mode |
 
 **Start with Windows** adds one value named `DiskPier` under
