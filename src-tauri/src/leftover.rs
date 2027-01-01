@@ -189,7 +189,7 @@ fn find(
     };
     let about = held.metadata()?;
     let made = (about.creation_time() / 10_000_000) as i64 - 11_644_473_600;
-    let in_time = (-1..SOON).contains(&(made - setup.at));
+    let in_time = (-1..SOON).contains(&made.saturating_sub(setup.at));
     if !about.is_dir() || is_link(&about) || !in_time {
         return Ok(None);
     }
@@ -582,6 +582,18 @@ mod tests {
             fs::write(&file, text.replace(damage, &format!("{damage}0"))).unwrap();
             lab.tidy();
             assert!(real.exists() && lab.notes() == 0, "{damage}");
+            fs::remove_dir_all(real.parent().unwrap()).unwrap();
+        }
+        // No installer is this old or this big.
+        for (key, value) in [("at", i64::MIN), ("at", i64::MAX), ("size", i64::MAX)] {
+            let real = lab.update("0.2.0", "DiskPier-0.2.0-updater-aB3xYz");
+            let file = list(&lab.0.join("data"));
+            let mut all: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            all[0][key] = value.into();
+            fs::write(&file, all.to_string()).unwrap();
+            lab.tidy();
+            assert!(real.exists() && lab.notes() == 0, "{key}");
             fs::remove_dir_all(real.parent().unwrap()).unwrap();
         }
     }
