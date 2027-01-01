@@ -289,15 +289,16 @@ fn oversized_update_responses_are_rejected() {
     lab.says(move |out| answer(out, 200, Some(more.len()), more.as_bytes()));
     assert_eq!(lab.newest(), Err(Problem::TooBig));
     // One that doesn't say how big it is, and never ends.
-    let sent = Arc::new(Mutex::new(0));
-    let count = sent.clone();
+    let (count, sent) = mpsc::channel();
     let without_end = move |out: &mut TcpStream| {
         answer(out, 200, None, b"");
-        *count.lock().unwrap() = endless(out);
+        count.send(endless(out)).unwrap();
     };
     lab.says(without_end.clone());
     assert_eq!(lab.newest(), Err(Problem::TooBig));
     assert!(lab.requests() == 3);
+    let all_sent = || sent.recv_timeout(Duration::from_secs(10)).unwrap();
+    all_sent();
 
     // The installer, which is refused for what it says and for what it does.
     let too_big = Problem::TooBig.to_string();
@@ -309,8 +310,7 @@ fn oversized_update_responses_are_rejected() {
     lab.sends(without_end);
     assert_eq!(lab.install(|| Ok(())), (Err(too_big), 0));
     // What is on its way when it stops is all that is read on top.
-    thread::sleep(Duration::from_millis(200));
-    let sent = *sent.lock().unwrap();
+    let sent = all_sent();
     assert!((400_000..50_000_000).contains(&sent), "{sent}");
     // The real limits leave room for a real installer.
     assert_eq!((LIMITS.manifest, LIMITS.installer), (64_000, 64_000_000));
@@ -320,11 +320,10 @@ fn oversized_update_responses_are_rejected() {
 #[test]
 fn a_slow_page_makes_no_backlog() {
     let lab = Lab::new();
-    let sent = Arc::new(Mutex::new(0));
-    let count = sent.clone();
+    let (count, sent) = mpsc::channel();
     lab.sends(move |out| {
         answer(out, 200, None, b"");
-        *count.lock().unwrap() = endless(out);
+        count.send(endless(out)).unwrap();
     });
     lab.says_json(&lab.release("0.2.0", "good"));
     let update = newest(&lab.handle, QUICK).unwrap().unwrap();
@@ -338,9 +337,8 @@ fn a_slow_page_makes_no_backlog() {
     let got = fetch(&update, "", QUICK, || false, slow);
     assert_eq!(got, Err(Problem::TooBig));
     assert!(told.get() <= 1, "{} numbers were waiting", told.get());
-    thread::sleep(Duration::from_millis(200));
     // What the network itself holds back comes on top.
-    let sent = *sent.lock().unwrap();
+    let sent = sent.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!((400_000..10_000_000).contains(&sent), "{sent}");
 }
 
