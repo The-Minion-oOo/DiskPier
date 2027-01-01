@@ -28,9 +28,10 @@ use windows_sys::Wdk::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_DIR_NOT_EMPTY, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
-        ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
-        RtlNtStatusToDosError, UNICODE_STRING,
+        CloseHandle, ERROR_DIR_NOT_EMPTY, ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION,
+        ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED,
+        ERROR_SHARING_VIOLATION, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, RtlNtStatusToDosError,
+        UNICODE_STRING,
     },
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     Storage::FileSystem::{
@@ -41,7 +42,7 @@ use windows_sys::Win32::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_DESCRIPTOR,
         FILE_ID_DESCRIPTOR_0, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileCompressionInfo,
-        FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileIdType,
+        FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileIdType, FileStreamInfo,
         GetFileInformationByHandleEx, MOVEFILE_WRITE_THROUGH, MoveFileExW, OpenFileById,
         SYNCHRONIZE, SetFileInformationByHandle,
     },
@@ -230,6 +231,15 @@ pub fn open_file_to_delete(path: &Path) -> io::Result<File> {
     let file = match open_to(access, path) {
         // A read-only file has nothing waiting.
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return open_to_delete(path),
+        // Somebody reads it by another name. That one keeps what is waiting.
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+            let file = open_to_delete(path)?;
+            return if about(&file)?.names > 1 {
+                Ok(file)
+            } else {
+                Err(e)
+            };
+        }
         file => file?,
     };
     // SAFETY: the struct is plain numbers, so all zeroes is valid. Without parameters, the
@@ -372,11 +382,38 @@ fn set<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> io::Result
     }
 }
 
-/// `false` if something was put into it meanwhile.
+/// `false` if something was put into it meanwhile, or is attached to the folder itself.
 pub fn delete_folder(folder: &File) -> io::Result<bool> {
+    if has_streams(folder)? {
+        return Ok(false);
+    }
     match patient(|| delete(folder)) {
         Err(e) if e.raw_os_error() == Some(ERROR_DIR_NOT_EMPTY as i32) => Ok(false),
         done => done.map(|()| true),
+    }
+}
+
+/// Whether a folder has data of its own, as in `folder:notes.txt`.
+pub fn has_streams(folder: &File) -> io::Result<bool> {
+    let mut info = [0u64; 8];
+    // SAFETY: the handle is open for the whole call, and the size is that of `info`, which is
+    // aligned for what Windows writes there.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            folder.as_raw_handle(),
+            FileStreamInfo,
+            info.as_mut_ptr().cast(),
+            size_of_val(&info) as u32,
+        )
+    };
+    let e = io::Error::last_os_error();
+    match e.raw_os_error().unwrap_or(0) as u32 {
+        _ if ok != 0 => Ok(true),
+        ERROR_MORE_DATA => Ok(true),
+        ERROR_HANDLE_EOF => Ok(false),
+        // Not every kind of drive has them.
+        ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED => Ok(false),
+        _ => Err(e),
     }
 }
 

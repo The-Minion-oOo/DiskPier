@@ -90,7 +90,8 @@ fn is_unchanged(about: &About, agreed: u64) -> bool {
 
 /// One name of `before` was just deleted. `near` is anything on the same drive.
 fn follow(before: &About, near: &File) {
-    // If somebody was faster, this leads nowhere, and the other names stay.
+    // If somebody saves it in this very moment, its dates differ, and the other names stay.
+    // Only an edit that restores them just as fast would count as DiskPier's.
     let now = win::look_by_id(near, before.id);
     if let Some(now) = now.ok().filter(|now| what(now) == what(before)) {
         let mut own = OWN.write().unwrap_or_else(PoisonError::into_inner);
@@ -251,10 +252,15 @@ pub fn delete(
     let mut open = vec![Open::new(held, PathBuf::new(), top)?];
     while let Some(now) = open.last_mut() {
         let Some((name, is_folder)) = now.next.next() else {
-            let empty = !now.stays && win::delete_folder(&now.folder)?;
-            open.pop();
-            if let Some(above) = open.last_mut().filter(|_| !empty) {
+            let gone = !now.stays && win::delete_folder(&now.folder)?;
+            let Some(last) = open.pop().filter(|_| !gone) else {
+                continue;
+            };
+            if let Some(above) = open.last_mut() {
                 above.stays = true;
+                if !last.stays {
+                    others.push(last.inside);
+                }
             }
             continue;
         };

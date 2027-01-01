@@ -3,14 +3,18 @@
 
 use super::{safety::age, *};
 use std::{
+    ffi::OsString,
     fs::{File, FileTimes},
     hash::{DefaultHasher, Hash, Hasher},
     io::Write,
-    os::windows::{fs::FileTimesExt, io::AsRawHandle},
+    os::windows::{ffi::OsStringExt, fs::FileTimesExt, io::AsRawHandle},
 };
 use windows_sys::Win32::{
     Foundation::CloseHandle,
-    Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo, SetFileInformationByHandle},
+    Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FileBasicInfo,
+        SetFileInformationByHandle,
+    },
     System::Memory::{
         CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
     },
@@ -459,4 +463,97 @@ fn a_damaged_digest_deletes_nothing() {
         }
         assert!(tree(&h.held()) == held, "{n}");
     }
+}
+
+fn attach(to: &Path) {
+    fs::write(attached(to), "my notes").unwrap();
+}
+
+/// Data that belongs to a file or folder, and that no list of a folder shows.
+fn attached(to: &Path) -> PathBuf {
+    // Without the `\` at the end that joining nothing leaves.
+    let to: PathBuf = to.components().collect();
+    PathBuf::from(format!("{}:notes.txt", to.display()))
+}
+
+#[test]
+fn what_is_attached_to_a_folder_or_file_survives() {
+    for inside in ["", "left", INDEX] {
+        // After the preview.
+        let (h, modules) = Home::site();
+        let seen = h.see(&modules).unwrap();
+        attach(&modules.join(inside));
+        // For a file, the preview doesn't fit any more.
+        let done = h.clear_seen(&seen);
+        assert_eq!(done.is_ok(), inside != INDEX, "{inside}: {done:?}");
+        let kept = attached(&modules.join(inside));
+        assert_eq!(fs::read(kept).unwrap(), b"my notes", "{inside}");
+        h.store_is_empty();
+
+        // After an interruption.
+        let (h, modules) = Home::site();
+        h.crash(&modules, Step::Deleting, 1);
+        attach(&h.held().join(inside));
+        let kept = h.settle(|s, job| s.finish(job)).unwrap();
+        let is_told = |k: &PathBuf| fs::read(attached(k)).is_ok_and(|n| n == b"my notes");
+        assert_eq!(kept.iter().filter(|k| is_told(k)).count(), 1, "{kept:?}");
+        h.store_is_empty();
+
+        // With a folder of the same name that is there again.
+        let (h, modules) = Home::site();
+        h.crash(&modules, Step::Returned, 1);
+        attach(&h.held().join(inside));
+        fs::create_dir_all(modules.join("left")).unwrap();
+        h.settle(|s, job| s.put_back(&job)).unwrap();
+        let aside = |p: &str| modules.parent().unwrap().join(p);
+        let places = match inside {
+            "" => aside("node_modules (kept 1)"),
+            "left" => aside(r"node_modules\left (kept 1)"),
+            _ => modules.join(INDEX),
+        };
+        assert_eq!(fs::read(attached(&places)).unwrap(), b"my notes");
+        assert!(modules.join(INDEX).exists());
+        h.store_is_empty();
+    }
+}
+
+/// As with pnpm and uv, where a file has one more name in their store.
+#[test]
+fn a_file_that_is_read_by_its_other_name_stops_nothing() {
+    for share in [FILE_SHARE_READ, FILE_SHARE_READ | FILE_SHARE_DELETE] {
+        let (h, modules) = Home::site();
+        let store = h.0.join("store.js");
+        fs::hard_link(modules.join(INDEX), &store).unwrap();
+        let reading = (OpenOptions::new().read(true).share_mode(share).open(&store)).unwrap();
+        let seen = h.see(&modules).unwrap();
+        assert!(h.clear_seen(&seen).unwrap().kept.is_empty());
+        assert!(!modules.join(INDEX).exists());
+        drop(reading);
+        assert_eq!(fs::read(&store).unwrap().len(), BIG);
+        h.store_is_empty();
+    }
+}
+
+/// Windows allows names that no text can hold.
+#[test]
+fn odd_names_go_back_too() {
+    let odd = OsString::from_wide(&[0x61, 0xD800, 0x62]);
+    for step in [Step::Moved, Step::Deleting] {
+        let (h, modules) = Home::site();
+        h.crash(&modules, step, 1);
+        fs::write(h.held().join("left").join(&odd), "mine").unwrap();
+        h.settle(|s, job| match job.deleting {
+            true => s.finish(job).map(drop),
+            false => s.put_back(&job),
+        })
+        .unwrap();
+        let back = modules.join("left").join(&odd);
+        assert_eq!(fs::read(back).unwrap(), b"mine");
+        h.store_is_empty();
+    }
+    for path in [Path::new(r"C:\a\b"), Path::new(&odd)] {
+        assert_eq!(from_text(&text(path)).unwrap(), path);
+    }
+    assert_eq!(from_text("?12"), None);
+    assert_eq!(from_text("?00zz"), None);
 }

@@ -24,9 +24,11 @@ mod win;
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsString,
     fmt,
     fs::{self, File, TryLockError},
     io,
+    os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
     sync::OnceLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -782,6 +784,13 @@ impl Store {
                 self.record(job);
                 return Ok(job.mine.iter().map(|m| job.path.join(m)).collect());
             }
+            if others.is_empty() && win::has_streams(&open_to_delete(&held)?)? {
+                // Only what is attached to the folder itself is left.
+                let rest = merge(&held, &job.path)?;
+                self.record(job);
+                let mine = job.mine.iter().map(|m| job.path.join(m));
+                return Ok(mine.chain([rest]).collect());
+            }
             // After a crash, the note knows some that aren't back yet.
             others.retain(|o| !job.mine.contains(o) || exists(&job.path.join(o)));
             // Nobody agreed to these, so they go back to where the folder was. What was
@@ -898,22 +907,17 @@ impl Store {
 
     /// Written under another name first, so there is never half a note.
     fn write(&self, job: &Unfinished) -> io::Result<()> {
-        let text = |p: &Path| {
-            p.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| io::Error::other("unusual name"))
-        };
         let mut lines = vec![
             "diskpier 3".to_owned(),
             if job.deleting { "deleting" } else { "moving" }.to_owned(),
             job.kind.map_or("whole".to_owned(), |k| format!("{k:?}")),
             job.identity.text(),
-            text(&job.path)?,
+            text(&job.path),
             job.digest.unwrap_or_default().text(),
             serde_json::to_string(&job.line)?,
         ];
         for m in &job.mine {
-            lines.push(text(m)?);
+            lines.push(text(m));
         }
         lines.push("end".to_owned());
         let draft = self.folder.join(format!("{}.draft", job.id));
@@ -921,6 +925,26 @@ impl Store {
             out.write_all((lines.join("\n") + "\n").as_bytes())
         })
     }
+}
+
+/// A path for a note. Windows allows names that aren't proper text. Those are numbers here,
+/// after a `?`, which no name can have.
+fn text(path: &Path) -> String {
+    let numbers = || path.as_os_str().encode_wide().map(|n| format!("{n:04x}"));
+    path.to_str().map_or_else(
+        || format!("?{}", numbers().collect::<String>()),
+        str::to_owned,
+    )
+}
+
+fn from_text(text: &str) -> Option<PathBuf> {
+    let Some(numbers) = text.strip_prefix('?') else {
+        return Some(PathBuf::from(text));
+    };
+    let (all, rest) = numbers.as_bytes().as_chunks::<4>();
+    let number = |n: &[u8; 4]| u16::from_str_radix(str::from_utf8(n).ok()?, 16).ok();
+    let all: Vec<u16> = all.iter().map(number).collect::<Option<_>>()?;
+    rest.is_empty().then(|| OsString::from_wide(&all).into())
 }
 
 fn read_note(id: &str, text: &str) -> Option<Unfinished> {
@@ -952,10 +976,10 @@ fn read_note(id: &str, text: &str) -> Option<Unfinished> {
     };
     // Every one of them has to lead somewhere inside the folder.
     let plain = |m: &Path| m.components().all(|c| matches!(c, Component::Normal(_)));
-    let mine: Vec<PathBuf> = mine.iter().map(PathBuf::from).collect();
+    let mine: Vec<PathBuf> = mine.iter().map(|m| from_text(m)).collect::<Option<_>>()?;
     Some(Unfinished {
         id: id.to_owned(),
-        path: Some(PathBuf::from(path)).filter(|p| p.is_absolute())?,
+        path: from_text(path).filter(|p| p.is_absolute())?,
         kind,
         identity: Identity::from_text(identity)?,
         deleting: match *stage {
@@ -1029,18 +1053,24 @@ fn give_back(from: &Path, to: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other(format!("{} already exists", to.display())))
 }
 
-/// Moves everything in `from` into `to` without replacing anything.
-fn merge(from: &Path, to: &Path) -> io::Result<()> {
+/// Moves everything in `from` into `to` without replacing anything. Returns where `from` is
+/// now.
+fn merge(from: &Path, to: &Path) -> io::Result<PathBuf> {
     let folder = |p: &Path| fs::symlink_metadata(verbatim(p)).map(|m| m.is_dir());
     match folder(to) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return patient(|| move_new(from, to)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return patient(|| move_new(from, to)).map(|()| to.to_owned());
+        }
         Err(e) => return Err(e),
         Ok(both) if both && folder(from)? => {}
-        Ok(_) => return give_back(from, to).map(drop),
+        Ok(_) => return give_back(from, to),
     }
     let _held = patient(|| hold(to))?;
     for e in inside::list(from)? {
         merge(&e.path, &to.join(e.path.file_name().unwrap_or_default()))?;
     }
-    fs::remove_dir(verbatim(from))
+    if win::has_streams(&open_to_delete(from)?)? {
+        return give_back(from, to);
+    }
+    fs::remove_dir(verbatim(from)).map(|()| to.to_owned())
 }
