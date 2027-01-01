@@ -346,13 +346,17 @@ pub fn parts(kind: Kind, top: &Path) -> io::Result<(Vec<Part>, Vec<PathBuf>)> {
         return Ok((vec![Part { path, rule }], Vec::new()));
     }
     let (mut parts, mut stays) = (Vec::new(), Vec::new());
+    let inside = entries(top)?;
+    if is_repository(&inside) {
+        return Ok((parts, vec![top.to_owned()]));
+    }
     let around = Around {
         project: top,
         locks: None,
         deep: false,
         changed: 0,
     };
-    for e in entries(top)? {
+    for e in inside {
         match next(&Rule::Cache(kind), &e, &around)? {
             Some(rule) if e.folder => parts.push(Part { path: e.path, rule }),
             // What tells that it's a cache. Nobody has to hear about it.
@@ -488,6 +492,21 @@ fn entries(path: &Path) -> io::Result<Vec<Entry>> {
             })
         })
         .collect()
+}
+
+/// Whether someone's work is kept right here. A folder that can't be read may be that.
+pub(crate) fn is_project(folder: &Path) -> bool {
+    entries(folder).map_or(true, |inside| is_repository(&inside))
+}
+
+/// Whether a folder lies in a project that isn't Git's. What can't be looked at counts too.
+pub(crate) fn is_in_other_history(folder: &Path) -> bool {
+    let there = |p: PathBuf| !matches!(win::verbatim(&p).try_exists(), Ok(false));
+    (folder.ancestors().skip(1)).any(|above| {
+        [".hg", ".svn", ".jj"]
+            .iter()
+            .any(|name| there(above.join(name)))
+    })
 }
 
 /// Whether someone's work is kept here with its history. A worktree and a submodule have

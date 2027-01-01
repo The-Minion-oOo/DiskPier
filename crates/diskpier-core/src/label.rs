@@ -663,7 +663,8 @@ impl Walk<'_> {
         if let Some(repo) = top
             .ancestors()
             .skip(1)
-            .find(|p| win::verbatim(&p.join(".git")).exists())
+            // One that can't be looked at counts, and then Git has to say more.
+            .find(|p| !matches!(win::verbatim(&p.join(".git")).try_exists(), Ok(false)))
         {
             start.repo = 0;
             self.repos.push(repo.to_owned());
@@ -1036,10 +1037,10 @@ fn project_files(kind: Kind, beside: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What Git has to say about a folder before it can be rebuildable. Nothing for a download
-/// cache, and for folders that are left alone anyway.
+/// What Git has to say about a folder before it can be rebuildable. Nothing for folders that
+/// are left alone anyway.
 fn question(c: &Candidate) -> Option<Question> {
-    let repo = c.repo.as_ref().filter(|_| c.why.is_empty())?;
+    let repo = c.repo.as_ref()?;
     if !plain(&c.path) || c.below & marks::CLOUD != 0 {
         return None;
     }
@@ -1061,7 +1062,7 @@ fn question(c: &Candidate) -> Option<Question> {
 /// A person can keep their whole user folder in Git, with programs in it that Git was told
 /// to ignore. So Git has to have the project's own file too.
 fn asks_for_file(c: &Candidate) -> bool {
-    c.project_file && !matches!(c.kind, Kind::Cargo | Kind::Output)
+    c.project_file && !c.kind.is_cache() && !matches!(c.kind, Kind::Cargo | Kind::Output)
 }
 
 fn judge(
@@ -1121,8 +1122,16 @@ fn judge(
         lower(&mut item, YourCall, "Another Git project is stored inside.");
     }
 
+    if cache && inside::is_project(&c.path) {
+        let why = "This folder is a project with its own history, so it may hold your work.";
+        lower(&mut item, YourCall, why);
+    } else if cache && inside::is_in_other_history(&c.path) {
+        let why = "It's in a project that isn't in Git, and DiskPier can only ask Git which files are yours.";
+        lower(&mut item, YourCall, why);
+    }
+
     let mut ignored = None;
-    if c.repo.is_some() && !cache {
+    if c.repo.is_some() {
         let (Question { beside, .. }, Answer { tracked, .. }) = git?;
         ignored = git?.1.ignored;
         let has = |name: &str| {
@@ -1146,7 +1155,8 @@ fn judge(
                 "Git couldn't confirm that none of your files are in here.",
             ),
         }
-        if ignored != Some(true) && c.kind != Kind::Output {
+        // A cache is known by its place, so Git doesn't have to know about it.
+        if ignored != Some(true) && c.kind != Kind::Output && !cache {
             lower(
                 &mut item,
                 YourCall,

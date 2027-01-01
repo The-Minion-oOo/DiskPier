@@ -18,11 +18,21 @@ use diskpier_core::{Places, verbatim};
 
 use super::*;
 
+mod git;
 mod safety;
 
 const BIG: usize = 2 << 20;
 const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
 const NOW: Duration = Duration::ZERO;
+
+/// Tests that need nothing from each other.
+fn at_once<T: Sync>(cases: &[T], test: impl Fn(&T) + Sync) {
+    std::thread::scope(|all| {
+        for case in cases {
+            all.spawn(|| test(case));
+        }
+    });
+}
 
 struct Home(PathBuf);
 
