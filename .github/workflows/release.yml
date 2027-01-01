@@ -1,0 +1,149 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  # A change to the build is tried out before it is merged. Nothing is signed or released then.
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+      - 'tools/build-release.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # No build cache here, so nothing from another run can end up in the installer.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check that the tag is on main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'The release tag must point to a commit on main.' }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Check the update settings
+        run: node tools/check-release.mjs
+      - name: Check that the project is ready for this tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node tools/check-release.mjs "$env:RELEASE_TAG"
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Test the page's rules and the release checks
+        run: node --test tools/tests/ask.test.js tools/tests/update.test.js tools/tests/release.test.mjs
+      - name: Check documentation links
+        run: node tools/check-docs.mjs
+      - name: Check documentation style
+        run: node tools/check-style.mjs
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "=2.13.0" --locked
+      - name: Build the installer without the update key
+        run: node tools/build-release.mjs --ci --no-sign -- --locked
+      - name: Keep the installer
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diskpier-setup
+          path: target/release/bundle/nsis/DiskPier_*_x64-setup.exe
+          if-no-files-found: error
+
+  sign:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    # Only this job gets the update key. Its token can't read or change the repository, and it
+    # runs nothing from the repository.
+    environment: release
+    permissions: {}
+    steps:
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install the Tauri CLI
+        working-directory: ${{ runner.temp }}
+        run: cargo install tauri-cli --version "=2.13.0" --locked
+      - name: Get the installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: diskpier-setup
+          path: setup/
+      - name: Sign the installer
+        working-directory: ${{ runner.temp }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          SETUP_DIR: ${{ github.workspace }}/setup
+        run: |
+          foreach ($name in 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "The secret $name is missing or empty in the release environment."
+            }
+          }
+          $version = $env:RELEASE_TAG.Substring(1)
+          cargo tauri signer sign --app-version $version (Join-Path $env:SETUP_DIR "DiskPier_${version}_x64-setup.exe")
+          exit $LASTEXITCODE
+      - name: Keep the signature
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diskpier-signature
+          path: setup/*.sig
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, sign]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Get the installer and its signature
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: diskpier-*
+          merge-multiple: true
+          path: release-files/
+      - name: Check the signature, then write and check latest.json and the checksums
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node tools/check-release.mjs "$env:RELEASE_TAG" release-files --write
+      - name: Record where the files were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-files/*.exe
+            release-files/latest.json
+          create-storage-record: false
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $files = (Get-ChildItem release-files -File).FullName
+          gh release create $env:RELEASE_TAG @files `
+            --repo $env:GITHUB_REPOSITORY --verify-tag --draft `
+            --title "DiskPier $env:RELEASE_TAG" --notes-file "docs/releases/$env:RELEASE_TAG.md"
+          exit $LASTEXITCODE
