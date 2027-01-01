@@ -52,7 +52,7 @@ fn same(left: &Tree, right: &Tree, about: &str) {
 }
 
 /// Makes a file with the same dates as another one.
-fn same_dates(file: &Path, as_this: &fs::Metadata) {
+pub fn same_dates(file: &Path, as_this: &fs::Metadata) {
     let times = fs::FileTimes::new()
         .set_created(as_this.created().unwrap())
         .set_modified(as_this.modified().unwrap());
@@ -179,7 +179,9 @@ fn finishing_deletes_only_what_was_agreed_to() {
             // A file that wasn't deleted isn't space that came back.
             let history = h.history();
             assert_eq!(history.len(), 1, "{about}");
-            let gone = !stays.iter().any(|(place, _)| *place == BUILT);
+            // It can also be there under another name.
+            let is_it = |(place, data): &(&str, &[u8])| *place == BUILT || data.len() == BIG;
+            let gone = !stays.iter().any(is_it);
             assert_eq!(history[0].bytes >= BIG as u64, gone, "{about}: {history:?}");
         });
     }

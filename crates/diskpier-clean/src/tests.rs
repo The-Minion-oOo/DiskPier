@@ -20,6 +20,7 @@ use super::*;
 
 mod changed;
 mod git;
+mod links;
 mod recovery;
 mod safety;
 

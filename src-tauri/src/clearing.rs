@@ -96,10 +96,17 @@ pub struct Plan {
 #[derive(Serialize)]
 pub struct Outcome {
     pub id: usize,
-    /// The space that should come back, counted right before the files were deleted.
+    /// The space that should come back: that of each file of which the last name was deleted.
     bytes: u64,
-    /// The space of deleted files that are used elsewhere too, so it stays in use.
+    /// The space of deleted files that are used elsewhere too, so it stays in use. Each file
+    /// counts for one folder only.
     shared: u64,
+    /// For the last scan: the bytes that went from the folder, if that isn't all of it.
+    #[serde(skip)]
+    some: Option<u64>,
+    /// Its number for [`Store::end`].
+    #[serde(skip)]
+    place: Option<u32>,
     /// How many things of the person's own stayed.
     kept: usize,
     /// Only for a download cache of which some parts went and some didn't.
@@ -111,13 +118,10 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    /// For the last scan: the bytes that went, or `None` if all of it did.
+    /// For the last scan, if anything went: the bytes, or `None` if all of it did.
     fn gone(&self) -> Option<(usize, Option<u64>)> {
         let some = self.parts.iter().any(|p| matches!(p.went, Went::Yes));
-        match self.problem {
-            None => Some((self.id, None)),
-            Some(_) => some.then_some((self.id, Some(self.bytes + self.shared))),
-        }
+        (self.problem.is_none() || some).then_some((self.id, self.some))
     }
 }
 
@@ -183,6 +187,8 @@ fn outcome(id: usize, path: &Path, done: Result<Cleared, Skip>) -> Outcome {
             id,
             bytes: done.bytes,
             shared: done.shared,
+            some: (done.problem.is_some() || done.left > 0).then_some(done.bytes + done.shared),
+            place: Some(done.place),
             kept: done.kept.len(),
             parts: match done.problem {
                 None => Vec::new(),
@@ -205,6 +211,8 @@ fn outcome(id: usize, path: &Path, done: Result<Cleared, Skip>) -> Outcome {
             id,
             bytes: 0,
             shared: 0,
+            some: None,
+            place: None,
             kept: 0,
             parts: Vec::new(),
             problem: Some(e.to_string()),
@@ -403,7 +411,7 @@ impl Clearing {
             .ok_or("That preview is no longer valid. Make a new one.")?;
         let places = places()?;
         store.begin();
-        let mut out = Vec::new();
+        let mut out: Vec<Outcome> = Vec::new();
         for (n, (id, seen)) in checked.found.into_iter().enumerate() {
             if control.is_stopped() || self.has_ended() {
                 break;
@@ -413,6 +421,11 @@ impl Clearing {
                 Err(Skip::Stopped) => break,
                 done => out.push(outcome(id, &seen.item.path, done)),
             }
+        }
+        // A later folder can have had the last name of a file from an earlier one.
+        let shared = store.end();
+        for o in &mut out {
+            o.shared = o.place.and_then(|p| shared.get(&p)).copied().unwrap_or(0);
         }
         Ok((checked.at, out))
     }
@@ -494,6 +507,8 @@ mod tests {
         Cleared {
             bytes,
             shared,
+            left: 0,
+            place: 1,
             size: bytes + shared,
             gained: 0,
             kept: Vec::new(),
@@ -556,6 +571,33 @@ mod tests {
                     "{about}"
                 );
             }
+            whole.save(&file).unwrap();
+        }
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    /// Something changed at the last moment, so it stayed and can still be cleared.
+    #[test]
+    fn what_stayed_is_still_on_the_lists() {
+        let (top, whole) = sample("stayed");
+        let file = top.join("last-scan-X.json");
+        whole.save(&file).unwrap();
+        let id = (0..).find(|id| whole.clearable(*id).is_some()).unwrap();
+        let path = whole.clearable(id).unwrap();
+        let (ready, gone) = (whole.summary.ready, 700);
+        for (left, want) in [(0, 0), (ready - gone, ready - gone)] {
+            let done = Cleared {
+                left,
+                problem: None,
+                ..partly(&path, (500, 200), Progress::Cleared, Skip::Open)
+            };
+            let out = [outcome(id, &path, Ok(done))];
+            let mut results = Results::load(&file).unwrap();
+            let none = take_off(&out, &mut results, 5, |r| r.save(&file));
+            assert_eq!(none, None);
+            let next = Results::load(&file).unwrap();
+            assert_eq!(next.summary.ready, want);
+            assert_eq!(next.clearable(id).is_some(), left > 0);
             whole.save(&file).unwrap();
         }
         std::fs::remove_dir_all(top).unwrap();

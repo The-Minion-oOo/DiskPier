@@ -69,6 +69,8 @@ struct Linked {
     names: u32,
     space: u64,
     size: u64,
+    /// Only for [`Gone`].
+    folder: u32,
 }
 
 impl Space {
@@ -80,7 +82,12 @@ impl Space {
             self.single.0 += space;
             self.single.1 += size;
         } else {
-            let one = Linked { names, space, size };
+            let one = Linked {
+                names,
+                space,
+                size,
+                folder: 0,
+            };
             (self.linked.entry((drive, about.id)).or_insert((0, one))).0 += 1;
         }
     }
@@ -90,11 +97,6 @@ impl Space {
         for (id, (here, stat)) in &other.linked {
             self.linked.entry(*id).or_insert((0, *stat)).0 += here;
         }
-    }
-    /// Takes out a file that wasn't deleted after all.
-    pub fn leave(&mut self, space: u64) {
-        self.single.0 = self.single.0.saturating_sub(space);
-        self.single.1 = self.single.1.saturating_sub(space);
     }
     /// What should come back, and what doesn't because of names elsewhere.
     pub fn split(&self) -> (u64, u64) {
@@ -110,15 +112,91 @@ impl Space {
     }
     /// What comes back if these files go after the ones in `gone`. A file with a name in both
     /// counts here.
-    pub fn after(&self, gone: &Self) -> u64 {
-        let mut both = gone.clone();
-        both.join(self);
-        both.split().0 - gone.split().0
+    pub fn after(&self, gone: &Gone) -> u64 {
+        let last = |((_, id), (here, stat)): &(&(u64, i64), &(u32, Linked))| {
+            *here >= gone.linked.get(id).map_or(stat.names, |left| left.names)
+        };
+        let linked = self.linked.iter().filter(last);
+        self.single.0 + linked.map(|(_, (_, stat))| stat.space).sum::<u64>()
     }
     /// What the files add up to, each counted once. This is their size, not their space.
     pub fn size(&self) -> u64 {
         let linked: u64 = self.linked.values().map(|(_, stat)| stat.size).sum();
         self.single.1 + linked
+    }
+}
+
+/// What was really deleted, counted file by file as it goes. So it's right even if a file got
+/// or lost a name since the preview. All of it is on one drive.
+#[derive(Debug, Default, Clone)]
+pub struct Gone {
+    /// Space and size of the files of which the last name went.
+    last: (u64, u64),
+    /// Files that still have a name somewhere, by their number. With each, the folder that
+    /// lost one.
+    linked: HashMap<i64, Linked>,
+    /// Space of what this folder should have lost but kept, by the number of the file.
+    kept: HashMap<i64, u64>,
+    folder: u32,
+}
+
+impl Gone {
+    /// From here on, it's about another folder.
+    pub fn next_folder(&mut self, folder: u32) {
+        (self.last, self.folder) = ((0, 0), folder);
+        self.kept.clear();
+    }
+    /// A file that isn't what a person agreed to any more, so it goes back. If it lost another
+    /// name here, nothing of it went.
+    pub fn keep(&mut self, about: &About) {
+        if (self.linked.get(&about.id)).is_some_and(|l| l.folder == self.folder) {
+            self.linked.remove(&about.id);
+        }
+        self.kept.insert(about.id, about.space);
+    }
+    /// `about` is from right before one name was deleted.
+    pub fn add(&mut self, about: &About) {
+        let About {
+            names, space, size, ..
+        } = *about;
+        if names > 1 {
+            let left = Linked {
+                names: names - 1,
+                space,
+                size,
+                folder: self.folder,
+            };
+            self.linked.insert(about.id, left);
+        } else {
+            self.linked.remove(&about.id);
+            self.last.0 += space;
+            self.last.1 += size;
+        }
+    }
+    /// The space that this folder gave back.
+    pub fn back(&self) -> u64 {
+        self.last.0
+    }
+    /// What went from this folder but still has a name elsewhere: its space and its size.
+    pub fn shared(&self) -> (u64, u64) {
+        let here = self.linked.values().filter(|l| l.folder == self.folder);
+        here.fold((0, 0), |sum, l| (sum.0 + l.space, sum.1 + l.size))
+    }
+    pub fn kept(&self) -> u64 {
+        self.kept.values().sum()
+    }
+    /// What the files of this folder added up to.
+    pub fn size(&self) -> u64 {
+        self.last.1 + self.shared().1
+    }
+    /// The space that stays in use, for each folder. Each file counts once, with the last
+    /// folder that lost a name of it.
+    pub fn all_shared(&self) -> HashMap<u32, u64> {
+        let mut out = HashMap::new();
+        for l in self.linked.values() {
+            *out.entry(l.folder).or_default() += l.space;
+        }
+        out
     }
 }
 

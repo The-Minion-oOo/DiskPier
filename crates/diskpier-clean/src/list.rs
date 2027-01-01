@@ -20,13 +20,18 @@ use diskpier_core::{
     verbatim,
 };
 
-use crate::win::{self, About};
+use crate::{
+    plan::Gone,
+    win::{self, About},
+};
 
 /// Cargo's own marker. It goes back if anything stays.
 pub const CARGO_TAG: &str = "CACHEDIR.TAG";
 
-/// The first version had no change times in it.
-const HEAD: &[u8] = b"diskpier list 2\n";
+/// The first version had no change times in it, so it's of no use any more.
+const HEAD: &[u8] = b"diskpier list 3\n";
+/// The one without the numbers of the files.
+const OLD: &[u8] = b"diskpier list 2\n";
 
 #[derive(Debug, Default)]
 pub struct List {
@@ -34,9 +39,9 @@ pub struct List {
     all: Vec<One>,
 }
 
-/// One of them: a number for where it is, one for what it is, one for its last change, and the
-/// space it takes.
-type One = [u64; 4];
+/// One of them: a number for where it is, one for what it is, one for its last change, the
+/// space it takes, and the number of the file on the drive. That one is zero for folders and links.
+type One = [u64; 5];
 
 fn number(value: impl Hash) -> u64 {
     let mut out = DefaultHasher::new();
@@ -131,7 +136,11 @@ impl Digest {
 
 impl List {
     pub fn add(&mut self, inside: &Path, about: &About) {
-        let one = [place(inside), what(about), change(about), about.space];
+        let (space, id) = match about.is_folder() || about.is_link() {
+            true => (0, 0),
+            false => (about.space, about.id as u64),
+        };
+        let one = [place(inside), what(about), change(about), space, id];
         self.all.push(one);
     }
     /// It's only complete after [`List::finish`].
@@ -146,7 +155,7 @@ impl List {
     }
     pub fn digest(&self) -> Digest {
         let (mut out, marker) = (Digest::default(), place(Path::new(CARGO_TAG)));
-        for [place, what, change, _] in &self.all {
+        for [place, what, change, ..] in &self.all {
             let state = number((place, what, change));
             if *place == marker {
                 out.marker = state;
@@ -181,9 +190,20 @@ impl List {
         }
         (fewer, others)
     }
-    /// The space of what was agreed to there, even if it's something else now.
-    pub fn space(&self, inside: &Path) -> u64 {
-        self.find(place(inside)).map_or(0, |one| one[3])
+    /// The space of everything that went already. `there` is what is left, and `near` is
+    /// anything on the same drive.
+    pub fn freed(&self, there: &[PathBuf], near: &File) -> u64 {
+        let there: HashSet<u64> = there.iter().map(|inside| place(inside)).collect();
+        let missing = self
+            .all
+            .iter()
+            .filter(|one| one[4] != 0 && !there.contains(&one[0]));
+        let missing: BTreeMap<u64, u64> = missing.map(|one| (one[4], one[3])).collect();
+        // With a name anywhere on the drive, the file is still there.
+        let gone = missing
+            .iter()
+            .filter(|(id, _)| win::is_gone(near, **id as i64));
+        gone.map(|(_, space)| space).sum()
     }
 
     /// Returns once all of it is on the drive.
@@ -200,14 +220,24 @@ impl List {
     /// then the last number doesn't fit either.
     pub fn read(file: &Path) -> Option<Self> {
         let raw = fs::read(file).ok()?;
-        let (numbers, rest) = raw.strip_prefix(HEAD)?.as_chunks::<8>();
-        let (sum, numbers) = numbers.split_last().filter(|_| rest.is_empty())?;
-        let (all, rest) = numbers.as_chunks::<4>();
-        let all: Vec<_> = (all.iter())
-            .map(|one| one.map(u64::from_le_bytes))
-            .collect();
-        (rest.is_empty() && number(&all) == u64::from_le_bytes(*sum)).then_some(Self { all })
+        if let Some(old) = raw.strip_prefix(OLD) {
+            let add = |[place, what, change, space]: [u64; 4]| [place, what, change, space, 0];
+            let all = whole(old)?.into_iter().map(add).collect();
+            return Some(Self { all });
+        }
+        whole(raw.strip_prefix(HEAD)?).map(|all| Self { all })
     }
+}
+
+/// What is in a list after its first line, if the number at the end fits.
+fn whole<const N: usize>(raw: &[u8]) -> Option<Vec<[u64; N]>> {
+    let (numbers, rest) = raw.as_chunks::<8>();
+    let (sum, numbers) = numbers.split_last().filter(|_| rest.is_empty())?;
+    let (all, rest) = numbers.as_chunks::<N>();
+    let all: Vec<_> = (all.iter())
+        .map(|one| one.map(u64::from_le_bytes))
+        .collect();
+    (rest.is_empty() && number(&all) == u64::from_le_bytes(*sum)).then_some(all)
 }
 
 /// A folder whose contents are being deleted. While it's open, nobody can move it away or
@@ -241,19 +271,20 @@ impl Open {
 
 /// Deletes what is in the list and still is what it was, and then every folder that is
 /// empty. `top` is `held` itself, opened with [`win::open_to_delete`]. Returns what isn't in
-/// the list. `each` comes before each file and folder.
+/// the list. `gone` counts what went. `each` comes before each file and folder.
 pub fn delete(
     held: &Path,
     top: File,
     list: &List,
+    gone: &mut Gone,
     each: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<Vec<PathBuf>> {
     let mut others = Vec::new();
     let mut open = vec![Open::new(held, PathBuf::new(), top)?];
     while let Some(now) = open.last_mut() {
         let Some((name, is_folder)) = now.next.next() else {
-            let gone = !now.stays && win::delete_folder(&now.folder)?;
-            let Some(last) = open.pop().filter(|_| !gone) else {
+            let went = !now.stays && win::delete_folder(&now.folder)?;
+            let Some(last) = open.pop().filter(|_| !went) else {
                 continue;
             };
             if let Some(above) = open.last_mut() {
@@ -265,7 +296,7 @@ pub fn delete(
             continue;
         };
         let inside = now.inside.join(name);
-        let Some([_, agreed, last, _]) = list.find(place(&inside)) else {
+        let Some([_, agreed, last, ..]) = list.find(place(&inside)) else {
             others.push(inside);
             now.stays = true;
             continue;
@@ -289,6 +320,9 @@ pub fn delete(
         // Another name keeps what somebody wrote to it, so only the last one has to wait.
         let is_it = what(&about) == *agreed && (about.names > 1 || is_unchanged(&about, *last));
         if !is_it {
+            if !about.is_folder() && !about.is_link() {
+                gone.keep(&about);
+            }
             others.push(inside);
             now.stays = true;
         } else if is_folder {
@@ -296,6 +330,9 @@ pub fn delete(
         } else {
             patient(|| win::delete(&file))?;
             drop(file);
+            if !about.is_link() {
+                gone.add(&about);
+            }
             if about.names > 1 && is_unchanged(&about, *last) {
                 follow(&about, &now.folder);
             }

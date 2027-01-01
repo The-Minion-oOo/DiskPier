@@ -45,7 +45,7 @@ use diskpier_core::{
 use list::{CARGO_TAG, Digest, List};
 pub use log::Entry;
 use log::Line;
-use plan::{Plan, Space};
+use plan::{Gone, Plan, Space};
 pub use win::Identity;
 use win::{Program, hold, identity, move_new, open_to_delete};
 pub use win::{Rights, delete, identity_of, rights};
@@ -376,10 +376,13 @@ pub struct Section {
 /// What really happened.
 #[derive(Debug)]
 pub struct Cleared {
-    /// The space that should come back, counted right before the files were deleted.
+    /// The space that should come back: that of each file of which the last name was deleted.
     pub bytes: u64,
-    /// The space of deleted files that have another name elsewhere, so it stays in use.
+    /// The space of files that lost a name here and have another one elsewhere, so it stays
+    /// in use. If more folders follow, [`Store::end`] knows better.
     pub shared: u64,
+    /// The space of files that should have gone but changed at the last moment, so they stayed.
+    pub left: u64,
     /// What those files added up to. Small and compressed ones take less space.
     pub size: u64,
     /// How much more free space the drive has. Other programs change this all the time.
@@ -389,6 +392,8 @@ pub struct Cleared {
     pub sections: Vec<Section>,
     /// Why it stopped after some of the sections were cleared.
     pub problem: Option<Skip>,
+    /// Its number in this clearing, for [`Store::end`].
+    pub place: u32,
 }
 
 /// DiskPier's own folder for clearing. Only one can be open at a time.
@@ -399,7 +404,9 @@ pub struct Store {
     practice: bool,
     /// When this clearing started, and how many places it has cleared so far.
     run: (u64, u32),
-    _lock: File,
+    /// What this clearing deleted so far.
+    gone: Gone,
+    lock: File,
 }
 
 /// A clearing that stopped partway.
@@ -508,7 +515,8 @@ impl Store {
                 folder,
                 practice,
                 run: (seconds(), 0),
-                _lock: lock,
+                gone: Gone::default(),
+                lock,
             }),
             Err(TryLockError::WouldBlock) => Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
@@ -541,6 +549,14 @@ impl Store {
     pub fn begin(&mut self) {
         list::begin();
         self.run = (seconds().max(self.run.0 + 1), 0);
+        self.gone = Gone::default();
+    }
+
+    /// What [`Cleared::shared`] is in the end, by [`Cleared::place`], for everything since
+    /// [`Store::begin`]. Each file counts once, and not at all if a later folder had its last
+    /// name.
+    pub fn end(&mut self) -> HashMap<u32, u64> {
+        std::mem::take(&mut self.gone).all_shared()
     }
 
     /// Clears what a preview showed, and nothing else. Any error but [`Skip::Unfinished`]
@@ -588,10 +604,11 @@ impl Store {
         // What stays beside the parts, or in one that is left alone, doesn't move.
         let still = |k: &&Kept| !tops.iter().any(|top| k.path.starts_with(top));
         self.run.1 += 1;
-        let mut gone = Space::default();
+        self.gone.next_folder(self.run.1);
         let mut out = Cleared {
             bytes: 0,
             shared: 0,
+            left: 0,
             size: 0,
             gained: 0,
             kept: (now.item.kept.iter().filter(still))
@@ -600,24 +617,27 @@ impl Store {
                 .collect(),
             sections: Vec::new(),
             problem: None,
+            place: self.run.1,
         };
         for part in now.parts {
             // A file with a name in two sections comes back with the second one.
             let mut section = Section {
                 path: part.path.clone(),
                 progress: Progress::Untouched,
-                bytes: part.space.after(&gone),
+                bytes: part.space.after(&self.gone),
             };
             if out.problem.is_none() {
-                match self.one(part, &gone, at) {
-                    Ok((kept, space)) => {
+                let mut gone = self.gone.clone();
+                match self.one(part, &mut gone, at) {
+                    Ok(kept) => {
                         section.progress = Progress::Cleared;
-                        section.bytes = space.after(&gone);
-                        gone.join(&space);
+                        section.bytes = gone.back() - self.gone.back();
+                        self.gone = gone;
                         out.kept.extend(kept);
                     }
                     // Nothing was cleared before this, so there is nothing else to tell.
                     Err(e) if out.sections.is_empty() => return Err(e),
+                    // What went of this one counts when the rest of it is settled.
                     Err(e) => {
                         section.progress = Progress::Stopped;
                         out.problem = Some(e);
@@ -629,17 +649,13 @@ impl Store {
         // The files are gone, whatever this says.
         let after = space(&self.folder).map_or(free, |s| s.free);
         out.gained = after as i64 - free as i64;
-        ((out.bytes, out.shared), out.size) = (gone.split(), gone.size());
+        (out.bytes, out.size) = (self.gone.back(), self.gone.size());
+        (out.shared, out.left) = (self.gone.shared().0, self.gone.kept());
         Ok(out)
     }
 
-    /// `gone` is what was deleted before this part. Also returns what this one freed.
-    fn one(
-        &mut self,
-        mut part: Part,
-        gone: &Space,
-        at: Hook,
-    ) -> Result<(Vec<PathBuf>, Space), Skip> {
+    /// `gone` also gets what this deletes.
+    fn one(&mut self, part: Part, gone: &mut Gone, at: Hook) -> Result<Vec<PathBuf>, Skip> {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -647,7 +663,8 @@ impl Store {
         let mut job = Unfinished {
             line: Some(Line {
                 at: self.run.0,
-                bytes: part.space.after(gone),
+                // Nobody knows before it's deleted.
+                bytes: 0,
                 places: 1,
                 id: Some(id.clone()),
                 place: Some(self.run.1),
@@ -687,9 +704,9 @@ impl Store {
             fs::remove_file(self.note(&job.id))?;
             return Err(Skip::Moved);
         }
-        let done =
-            at(Step::Moved).and_then(|()| self.complete(&mut job, Some((&mut part, gone)), at));
-        done.map(|kept| (kept, part.space)).map_err(|e| {
+        let agreed = Some((part.plan.goes, gone));
+        let done = at(Step::Moved).and_then(|()| self.complete(&mut job, agreed, at));
+        done.map_err(|e| {
             if !job.deleting && self.put_back(&job).is_ok() {
                 Skip::Failed(e)
             } else {
@@ -699,12 +716,12 @@ impl Store {
     }
 
     /// Gives back what belongs to the person, then deletes the rest, file by file.
-    /// Without an `agreed` part, the note and the list have to fit what is there. With one,
-    /// its space becomes that of what is really deleted.
+    /// Without an `agreed` list, the note and the list on disk have to fit what is there.
+    /// The [`Gone`] beside it counts what this deletes.
     fn complete(
         &mut self,
         job: &mut Unfinished,
-        mut agreed: Option<(&mut Part, &Space)>,
+        agreed: Option<(List, &mut Gone)>,
         at: Hook,
     ) -> io::Result<Vec<PathBuf>> {
         let held = self.holding(&job.id);
@@ -712,19 +729,28 @@ impl Store {
         if identity(&held)? != job.identity {
             return Err(other());
         }
-        let mut changed = false;
+        let mut own = Gone::default();
+        let (agreed, gone) = match agreed {
+            Some((list, gone)) => (Some(list), gone),
+            None => (None, &mut own),
+        };
+        // Counted from here, and what an earlier try deleted.
+        let (start, mut before) = (gone.back(), 0);
         let list = if job.deleting {
-            List::read(&self.list(&job.id)).ok_or_else(|| {
+            let list = List::read(&self.list(&job.id)).ok_or_else(|| {
                 io::Error::other(
                     "DiskPier can't tell any more what you agreed to, so it deletes nothing else. What is left can be put back",
                 )
-            })?
+            })?;
+            let mut there = Vec::new();
+            plan::walk(&held, &[], &mut |inside| there.push(inside))?;
+            before = list.freed(&there, &self.lock);
+            list
         } else {
-            let list = match &mut agreed {
+            let list = match agreed {
                 // Nobody gets to the folder by its old name any more, so this finds
                 // everything that was added since the last check.
-                Some((part, _)) => {
-                    let mut list = std::mem::take(&mut part.plan.goes);
+                Some(mut list) => {
                     let mut there = Vec::new();
                     plan::walk(&held, &job.mine, &mut |inside| there.push(inside))?;
                     let (fewer, mut others) = list.keep_only(there);
@@ -737,7 +763,6 @@ impl Store {
                         // On disk before the first move, for the same reason.
                         self.write(job)?;
                     }
-                    changed = fewer;
                     list
                 }
                 None => {
@@ -751,12 +776,6 @@ impl Store {
                 }
             };
             give_back_mine(job, &held, at)?;
-            if let Some((part, gone)) = agreed.as_mut().filter(|_| changed) {
-                (_, part.space) = plan::contents(job.identity.drive(), &held, &[])?;
-                if let Some(line) = &mut job.line {
-                    line.bytes = part.space.after(gone);
-                }
-            }
             at(Step::Returned)?;
             match at(Step::Listing).and_then(|()| list.save(&self.list(&job.id))) {
                 // A full drive is what DiskPier is for. The list in memory is enough to
@@ -779,7 +798,11 @@ impl Store {
             if identity_of(&top)? != job.identity {
                 return Err(other());
             }
-            let mut others = list::delete(&held, top, &list, &mut || at(Step::Removing))?;
+            let removing = &mut || at(Step::Removing);
+            let mut others = list::delete(&held, top, &list, gone, removing)?;
+            if let Some(line) = &mut job.line {
+                line.bytes = before + gone.back() - start;
+            }
             if !exists(&held) {
                 self.record(job);
                 return Ok(job.mine.iter().map(|m| job.path.join(m)).collect());
@@ -793,15 +816,7 @@ impl Store {
             }
             // After a crash, the note knows some that aren't back yet.
             others.retain(|o| !job.mine.contains(o) || exists(&job.path.join(o)));
-            // Nobody agreed to these, so they go back to where the folder was. What was
-            // agreed to but is something else now wasn't deleted, and doesn't count.
-            let left = others.iter().map(|o| list.space(o)).sum();
-            if let Some((part, _)) = &mut agreed {
-                part.space.leave(left);
-            }
-            if let Some(line) = &mut job.line {
-                line.bytes = line.bytes.saturating_sub(left);
-            }
+            // Nobody agreed to these, so they go back to where the folder was.
             job.mine.extend(others);
             self.write(job)?;
             give_back_mine(job, &held, at)?;
@@ -813,9 +828,11 @@ impl Store {
     /// fails, the note stays, and [`Store::leftovers`] tries again.
     fn record(&self, job: &Unfinished) {
         let line = job.line.as_ref();
-        if line.is_none_or(|l| log::add(&self.log, l).is_ok()) {
-            let _ = self.forget(&job.id);
-        }
+        let _ = match line.is_none_or(|l| log::add(&self.log, l).is_ok()) {
+            true => self.forget(&job.id),
+            // With how much it was, in case there is no list.
+            false => self.write(job),
+        };
     }
 
     /// Clearings that a crash or power cut interrupted.
@@ -838,7 +855,13 @@ impl Store {
                 match job {
                     Some(job) if held => out.jobs.push(job),
                     // It was all deleted, but the history may not say so yet.
-                    Some(job) if job.deleting => self.record(&job),
+                    Some(mut job) if job.deleting => {
+                        let list = List::read(&self.list(id));
+                        if let Some((list, line)) = list.zip(job.line.as_mut()) {
+                            line.bytes = list.freed(&[], &self.lock);
+                        }
+                        self.record(&job);
+                    }
                     // Stopped before the folder was moved, or after it was put back.
                     Some(_) => self.forget(id)?,
                     None => {}

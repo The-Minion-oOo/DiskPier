@@ -28,10 +28,10 @@ use windows_sys::Wdk::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_DIR_NOT_EMPTY, ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION,
-        ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED,
-        ERROR_SHARING_VIOLATION, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, RtlNtStatusToDosError,
-        UNICODE_STRING,
+        CloseHandle, ERROR_DIR_NOT_EMPTY, ERROR_FILE_NOT_FOUND, ERROR_HANDLE_EOF,
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_FILES,
+        ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
+        RtlNtStatusToDosError, UNICODE_STRING,
     },
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     Storage::FileSystem::{
@@ -255,6 +255,13 @@ pub fn open_file_to_delete(path: &Path) -> io::Result<File> {
         )
     })?;
     Ok(file)
+}
+
+/// Whether no file on that drive has this number any more. Numbers aren't used twice. If
+/// Windows doesn't say so clearly, this is `false`.
+pub fn is_gone(near: &File, id: i64) -> bool {
+    let gone = [ERROR_INVALID_PARAMETER, ERROR_FILE_NOT_FOUND].map(|e| Some(e as i32));
+    look_by_id(near, id).is_err_and(|e| gone.contains(&e.raw_os_error()))
 }
 
 fn worked(status: NTSTATUS) -> io::Result<()> {
