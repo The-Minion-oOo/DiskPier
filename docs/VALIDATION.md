@@ -75,6 +75,11 @@ folder before I started it again:
 I ended an earlier build while it cleared 12,000 files, once before and once during the deleting. The
 current one didn't offer to finish, and put back everything that was left.
 
+I cleared two made-up projects together that shared a 20 MB file, with another file that I also used
+outside of them. The window said 70 MB cleared and 20 MB still in use elsewhere, and so did the files.
+The history had the same number, also after a restart. After an interrupted clearing, in which one more
+file got a name outside, the history had only the files without any name left.
+
 While another program had the saved scan open, a clearing said that it worked and that the new
 sizes weren't saved. After a restart, DiskPier showed no old sizes until the next scan.
 
@@ -86,7 +91,8 @@ download, and nothing was installed. An update that was ready during a clearing 
 had closed its result. With the setting off, DiskPier sent no request. A click for an offer that
 another answer had replaced was refused. The next start removed the installer that DiskPier had
 noted. It left an exact copy of it, an empty folder and three more with similar names alone. The normal
-build has no key yet. It opened as usual, and Settings said that it can't update itself.
+build has no key yet. It opened as usual, and Settings said that it can't update itself. It left the
+noted installer alone. With a note that didn't say where the installer was, a file that fitted it stayed.
 
 I also built an installer from a clean copy of the sources and signed it with a throwaway key
 that has a password. The release check accepted it. It refused the installer without a
