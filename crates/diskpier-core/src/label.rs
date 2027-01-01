@@ -379,7 +379,8 @@ struct Candidate {
     what: &'static str,
     /// Why it comes back, for a download cache.
     why: &'static str,
-    repo: Option<PathBuf>,
+    /// Every Git project it lies in, the nearest one first. Any of them can hold its files.
+    repos: Vec<PathBuf>,
     /// A project file that goes with it is right beside it.
     project_file: bool,
     lock_file: bool,
@@ -549,7 +550,8 @@ struct Walk<'a> {
     known: HashMap<String, Known>,
     causes: Causes,
     cause: Vec<u32>,
-    repos: Vec<PathBuf>,
+    /// Each Git project, and the number of the one it lies in.
+    repos: Vec<(PathBuf, u32)>,
     /// Causes that are Git projects.
     projects: BTreeSet<u32>,
     /// Agents' worktree folders, and the cause each one was given.
@@ -660,14 +662,11 @@ impl Walk<'_> {
         };
         // The scan may start inside a project.
         let top = PathBuf::from(&*self.scan.folders[0].name);
-        if let Some(repo) = top
-            .ancestors()
-            .skip(1)
-            // One that can't be looked at counts, and then Git has to say more.
-            .find(|p| !matches!(win::verbatim(&p.join(".git")).try_exists(), Ok(false)))
-        {
-            start.repo = 0;
-            self.repos.push(repo.to_owned());
+        let mut above: Vec<&Path> = top.ancestors().skip(1).collect();
+        // One that can't be looked at counts, and then Git has to say more.
+        above.retain(|p| !matches!(win::verbatim(&p.join(".git")).try_exists(), Ok(false)));
+        for repo in above.into_iter().rev() {
+            start.repo = self.add_repo(repo.to_owned(), start.repo);
         }
         let mut path = String::new();
         let mut stack = vec![(0u32, 0usize, start)];
@@ -744,9 +743,8 @@ impl Walk<'_> {
             // 2. Projects. A worktree belongs to the project it was made from. Any kind
             // of `.git` counts, because Git itself will be asked about what's inside.
             if folder.marks & marks::GIT != 0 {
-                around.repo = self.repos.len() as u32;
+                around.repo = self.add_repo(PathBuf::from(&path), parent.repo);
                 around.shelf = false;
-                self.repos.push(PathBuf::from(&path));
                 let main = git::main_project(Path::new(&path));
                 // A project inside another one, such as a submodule, keeps its name.
                 if (main.is_some() || parent.repo == NONE)
@@ -778,6 +776,18 @@ impl Walk<'_> {
             let length = path.len();
             stack.extend(self.tree.children(at).map(|c| (c, length, around)));
         }
+    }
+
+    /// `around` is the project that this one lies in.
+    fn add_repo(&mut self, path: PathBuf, around: u32) -> u32 {
+        self.repos.push((path, around));
+        self.repos.len() as u32 - 1
+    }
+
+    fn repos_around(&self, nearest: u32) -> Vec<PathBuf> {
+        let at = |n: u32| self.repos.get(n as usize);
+        let all = std::iter::successors(at(nearest), |(_, around)| at(*around));
+        all.map(|(path, _)| path.clone()).collect()
     }
 
     /// A removed worktree can leave files behind with nothing that links them to
@@ -872,7 +882,7 @@ impl Walk<'_> {
             kind,
             what,
             why,
-            repo: self.repos.get(around.repo as usize).cloned(),
+            repos: self.repos_around(around.repo),
             project_file: beside & wanted != 0,
             lock_file: beside & marks::JS_LOCK != 0,
             in_app: why.is_empty()
@@ -936,30 +946,43 @@ fn each<T: Sync, R: Send>(inputs: &[T], job: impl Fn(&T) -> R + Sync) -> Vec<R> 
 
 fn prove(scan: &Scan, tree: &Tree, candidates: &[Candidate], facts: Option<&Facts>) -> Vec<Item> {
     // What only Git can answer, for all folders of a project together.
-    let questions = each(candidates, question);
-    let mut repos: BTreeMap<&PathBuf, Vec<usize>> = BTreeMap::new();
+    let questions = each(candidates, questions);
+    // By project, and whether another one lies between. With each, the folder's number and
+    // that of the question about it.
+    let mut repos: BTreeMap<(&PathBuf, bool), Vec<(usize, usize)>> = BTreeMap::new();
     for (i, c) in candidates.iter().enumerate() {
-        if let (Some(repo), Some(_)) = (&c.repo, &questions[i]) {
-            repos.entry(repo).or_default().push(i);
+        for (n, (repo, _)) in c.repos.iter().zip(&questions[i]).enumerate() {
+            repos.entry((repo, n > 0)).or_default().push((i, n));
         }
     }
-    let repos: Vec<(&PathBuf, Vec<usize>)> = repos.into_iter().collect();
-    let answers = each(&repos, |(repo, all)| {
-        let asked: Vec<Question> = all.iter().filter_map(|i| questions[*i].clone()).collect();
-        git::about(repo, &asked)
+    let repos: Vec<_> = repos.into_iter().collect();
+    let answers = each(&repos, |((repo, above), all)| {
+        let asked: Vec<Question> = (all.iter())
+            .map(|(i, n)| questions[*i][*n].clone())
+            .collect();
+        match above {
+            true => git::about_from_above(repo, &asked),
+            false => git::about(repo, &asked),
+        }
     });
-    let answers: HashMap<usize, Answer> = (repos.iter().zip(answers))
+    let answers: HashMap<(usize, usize), Answer> = (repos.iter().zip(answers))
         .flat_map(|((_, all), a)| all.iter().copied().zip(a))
         .collect();
     let all: Vec<usize> = (0..candidates.len()).collect();
     let judged = each(&all, |i| {
-        let git = questions[*i].as_ref().zip(answers.get(i));
-        judge(scan, tree, &candidates[*i], git)
+        let asked = questions[*i].iter().enumerate();
+        let git = asked.map(|(n, q)| Some((q, answers.get(&(*i, n))?)));
+        judge(
+            scan,
+            tree,
+            &candidates[*i],
+            &git.collect::<Option<Vec<_>>>()?,
+        )
     });
     let mut items: Vec<(Item, Option<&PathBuf>)> = judged
         .into_iter()
         .zip(candidates)
-        .filter_map(|(item, c)| Some((item?, c.repo.as_ref())))
+        .filter_map(|(item, c)| Some((item?, c.repos.first())))
         .collect();
 
     let Some(facts) = facts else {
@@ -1037,26 +1060,27 @@ fn project_files(kind: Kind, beside: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What Git has to say about a folder before it can be rebuildable. Nothing for folders that
-/// are left alone anyway.
-fn question(c: &Candidate) -> Option<Question> {
-    let repo = c.repo.as_ref()?;
+/// What each Git project around a folder has to say before it can be rebuildable. Nothing
+/// for folders that are left alone anyway.
+fn questions(c: &Candidate) -> Vec<Question> {
     if !plain(&c.path) || c.below & marks::CLOUD != 0 {
-        return None;
+        return Vec::new();
     }
-    let inside = |path: &Path| {
+    let inside = |repo: &Path, path: &Path| {
         let inside = path.strip_prefix(repo).ok()?.to_str()?;
         Some(inside.replace('\\', "/"))
     };
-    Some(Question {
-        folder: inside(&c.path)?,
-        beside: match asks_for_file(c) {
-            true => (project_files(c.kind, c.path.parent()?).iter())
-                .filter_map(|f| inside(f))
-                .collect(),
-            false => Vec::new(),
-        },
-    })
+    let mut beside = match (asks_for_file(c), c.path.parent()) {
+        (true, Some(around)) => project_files(c.kind, around),
+        _ => Vec::new(),
+    };
+    let ask = |repo: &PathBuf| Question {
+        // A project around it always has a path to it. If not, Git refuses this one.
+        folder: inside(repo, &c.path).unwrap_or_else(|| "..".into()),
+        // Only the nearest one has to have the project's own files.
+        beside: (beside.drain(..).filter_map(|f| inside(repo, &f))).collect(),
+    };
+    c.repos.iter().map(ask).collect()
 }
 
 /// A person can keep their whole user folder in Git, with programs in it that Git was told
@@ -1065,12 +1089,7 @@ fn asks_for_file(c: &Candidate) -> bool {
     c.project_file && !c.kind.is_cache() && !matches!(c.kind, Kind::Cargo | Kind::Output)
 }
 
-fn judge(
-    scan: &Scan,
-    tree: &Tree,
-    c: &Candidate,
-    git: Option<(&Question, &Answer)>,
-) -> Option<Item> {
+fn judge(scan: &Scan, tree: &Tree, c: &Candidate, git: &[(&Question, &Answer)]) -> Option<Item> {
     let mut item = Item {
         folder: c.folder,
         path: c.path.clone(),
@@ -1131,29 +1150,35 @@ fn judge(
     }
 
     let mut ignored = None;
-    if c.repo.is_some() {
-        let (Question { beside, .. }, Answer { tracked, .. }) = git?;
-        ignored = git?.1.ignored;
+    if let Some(((Question { beside, .. }, nearest), above)) = git.split_first() {
+        let tracked = &nearest.tracked;
+        ignored = nearest.ignored;
         let has = |name: &str| {
             let (name, tracked) = (name.to_lowercase(), tracked.as_deref().unwrap_or_default());
             tracked.contains(&name)
         };
         let others = beside.iter().filter(|f| has(f)).count();
-        match tracked {
-            Some(tracked) if tracked.len() > others => {
-                lower(
-                    &mut item,
-                    Keep,
-                    "Git tracks files in here, so it's part of the project.",
-                );
-                return Some(item);
-            }
-            Some(_) => {}
-            None => lower(
+        // A project further up can have them too, even if the nearest one doesn't know them.
+        let mut found = vec![tracked.as_ref().map(|t| t.len() > others)];
+        found.extend(
+            above
+                .iter()
+                .map(|(_, a)| a.tracked.as_ref().map(|t| !t.is_empty())),
+        );
+        if found.contains(&Some(true)) {
+            lower(
+                &mut item,
+                Keep,
+                "Git tracks files in here, so it's part of the project.",
+            );
+            return Some(item);
+        }
+        if found.contains(&None) {
+            lower(
                 &mut item,
                 YourCall,
                 "Git couldn't confirm that none of your files are in here.",
-            ),
+            );
         }
         // A cache is known by its place, so Git doesn't have to know about it.
         if ignored != Some(true) && c.kind != Kind::Output && !cache {
@@ -1214,7 +1239,7 @@ fn judge(
                 "DiskPier can't read the lock file, so it can't tell which packages come back.",
             );
         }
-        Kind::Packages if c.repo.is_none() => {
+        Kind::Packages if c.repos.is_empty() => {
             lower(
                 &mut item,
                 YourCall,
@@ -1226,7 +1251,7 @@ fn judge(
                 "Installing again brings back the same versions. The lock file lists them.".into(),
             );
         }
-        Kind::WebCache | Kind::Gradle | Kind::DotNet if c.repo.is_none() => {
+        Kind::WebCache | Kind::Gradle | Kind::DotNet if c.repos.is_empty() => {
             lower(
                 &mut item,
                 YourCall,

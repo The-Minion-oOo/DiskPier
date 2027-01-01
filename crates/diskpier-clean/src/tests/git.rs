@@ -220,3 +220,154 @@ fn a_project_around_a_cache_that_git_cannot_read() {
         assert!(parts.is_empty() && stays == [top], "{name}");
     }
 }
+
+/// One project in another, and only one of them knows the file.
+#[test]
+fn every_project_around_a_cache_is_asked() {
+    at_once(&caches(), |(place, proof, goes)| {
+        for knows in ["outer", "nearest", "both", "none"] {
+            let about = format!("{place}, {knows}");
+            let (h, top, file) = cache(place, proof, goes);
+            let (outer, nearest) = (h.0.join("me"), top.parent().unwrap());
+            for (repo, is_one) in [(&*outer, "outer"), (nearest, "nearest")] {
+                // Git stays out of a project inside another one, so the outer one is first.
+                git(repo, &["init", "-q"]);
+                if knows == is_one || knows == "both" {
+                    let name = file.strip_prefix(repo).unwrap().to_str().unwrap();
+                    git(repo, &["add", "-f", name]);
+                }
+            }
+            if knows != "none" {
+                fs::write(&file, vec![8u8; BIG]).unwrap();
+            }
+            age(&h.0.join("me"));
+            let seen = h.look(&top);
+            if knows == "none" {
+                h.clear_looked(&seen.unwrap()).unwrap();
+                assert!(!file.exists(), "{about}");
+            } else {
+                let why = refused(seen);
+                assert!(why.contains("Git tracks"), "{about}: {why}");
+                assert!(fs::read(&file).unwrap() == vec![8u8; BIG], "{about}");
+            }
+        }
+    });
+}
+
+/// Three projects around a cache, and the one in the middle or the outermost has a file.
+#[test]
+fn a_project_far_up_counts_as_much() {
+    let (place, proof, goes) = &caches()[0];
+    for knows in [r"me", r"me\AppData"] {
+        let (h, top, file) = cache(place, proof, goes);
+        for repo in [r"me", r"me\AppData", r"me\AppData\Local"] {
+            let repo = &h.0.join(repo);
+            git(repo, &["init", "-q"]);
+            if *repo == h.0.join(knows) {
+                let name = file.strip_prefix(repo).unwrap().to_str().unwrap();
+                git(repo, &["add", "-f", name]);
+            }
+        }
+        age(&h.0.join("me"));
+        assert!(refused(h.look(&top)).contains("Git tracks"), "{knows}");
+        assert!(file.exists(), "{knows}");
+    }
+}
+
+/// An outer project that appears, or gets a file, after the preview.
+#[test]
+fn an_outer_project_that_changes_after_the_preview() {
+    let (place, proof, goes) = &caches()[0];
+    let (h, top, file) = cache(place, proof, goes);
+    let (home, local) = (h.0.join("me"), top.parent().unwrap().to_owned());
+    let name = file.strip_prefix(&home).unwrap().to_str().unwrap();
+    git(&local, &["init", "-q"]);
+    age(&top);
+    let seen = h.look(&top).unwrap();
+    // The nearest project would stop Git from adding it, as it does for a person.
+    fs::rename(local.join(".git"), h.0.join("aside")).unwrap();
+    git(&home, &["init", "-q"]);
+    git(&home, &["add", "-f", name]);
+    fs::rename(h.0.join("aside"), local.join(".git")).unwrap();
+    let why = refused(h.clear_looked(&seen).map(|_| unreachable!()));
+    assert!(why.contains("Git tracks"), "{why}");
+    assert!(file.exists());
+    // It's gone again, and so is the nearest one.
+    for (repo, aside) in [(&home, "one"), (&local, "two")] {
+        fs::rename(repo.join(".git"), h.0.join(aside)).unwrap();
+    }
+    h.clear_looked(&seen).unwrap();
+    assert!(!file.exists());
+}
+
+/// What one project can't say, the other one doesn't say for it.
+#[test]
+fn a_damaged_project_among_others() {
+    let (place, proof, goes) = &caches()[0];
+    for damaged in ["me", r"me\AppData\Local"] {
+        for file in ["HEAD", "index"] {
+            let (h, top, big) = cache(place, proof, goes);
+            for repo in ["me", r"me\AppData\Local"] {
+                git(&h.0.join(repo), &["init", "-q"]);
+            }
+            fs::write(h.0.join(damaged).join(".git").join(file), "broken").unwrap();
+            age(&top);
+            let why = refused(h.look(&top));
+            assert!(why.contains("couldn't confirm"), "{damaged}, {file}: {why}");
+            assert!(big.exists());
+        }
+    }
+}
+
+/// A project or history of another kind right in a section, or in a project around it.
+#[test]
+fn a_project_inside_a_section_stays_whole() {
+    let (place, proof, goes) = &caches()[0];
+    let (h, top, file) = cache(place, proof, goes);
+    git(&h.0.join("me"), &["init", "-q"]);
+    let inner = top.join(r"_cacache\content-v2\sha512\0b");
+    h.put(
+        &format!(r"me\{place}\_cacache\content-v2\sha512\0b\1b\{ID}"),
+        "mine",
+    );
+    git(&inner, &["init", "-q"]);
+    age(&top);
+    let seen = h.look(&top).unwrap();
+    h.clear_looked(&seen).unwrap();
+    assert!(!file.exists());
+    assert_eq!(fs::read(inner.join("1b").join(ID)).unwrap(), b"mine");
+    assert!(inner.join(r".git\HEAD").exists());
+}
+
+/// A person's whole user folder in Git says nothing against a build folder of a project in it,
+/// unless it has some of its files. A submodule is the same with a `.git` file.
+#[test]
+fn build_folders_in_a_project_inside_another() {
+    for (submodule, outer_knows) in [(false, false), (true, false), (false, true)] {
+        let (h, modules) = Home::site();
+        let (home, a) = (h.0.join("me"), h.0.join(r"me\Codex\a"));
+        h.put(r"me\Codex\a\.gitignore", "node_modules/");
+        let _ = fs::rename(a.join(".git"), h.0.join("before"));
+        git(&home, &["init", "-q"]);
+        if outer_knows {
+            git(&home, &["add", "-f", "Codex/a/node_modules"]);
+        }
+        git(&a, &["init", "-q"]);
+        git(&a, &["add", "package.json", ".gitignore"]);
+        git(&a, &["commit", "-qm", "one"]);
+        if submodule {
+            git(&home, &["add", "Codex/a"]);
+            let listed = git(&home, &["ls-files", "--stage"]);
+            assert!(listed.starts_with("160000"), "{listed}");
+        }
+        age(&h.0.join("me"));
+        let seen = h.look(&modules);
+        match outer_knows {
+            true => assert!(refused(seen).contains("Git tracks")),
+            false => {
+                h.clear_looked(&seen.unwrap()).unwrap();
+                assert!(!modules.exists());
+            }
+        }
+    }
+}

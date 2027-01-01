@@ -62,13 +62,20 @@ fn git_with(root: &Path, args: &[String], text: Option<String>) -> Option<(i32, 
         "GIT_COMMON_DIR",
         "GIT_OBJECT_DIRECTORY",
         "GIT_NAMESPACE",
-        "GIT_CEILING_DIRECTORIES",
         "GIT_LITERAL_PATHSPECS",
         "GIT_ICASE_PATHSPECS",
         "GIT_GLOB_PATHSPECS",
         "GIT_NOGLOB_PATHSPECS",
     ] {
         command.env_remove(name);
+    }
+    // If this project is damaged, Git would answer for the one around it.
+    if let Some(above) = root.parent() {
+        // Git would take that for two folders.
+        if above.to_str()?.contains(';') {
+            return None;
+        }
+        command.env("GIT_CEILING_DIRECTORIES", above);
     }
     let mut child = command.spawn().ok()?;
     let mut pipe = child.stdout.take()?;
@@ -115,6 +122,22 @@ pub struct Answer {
 /// Starting Git takes the most time, so this asks about many folders of one project at
 /// once. The answers are in the same order.
 pub fn about(root: &Path, questions: &[Question]) -> Vec<Answer> {
+    ask(questions, &|some| {
+        both(|| tracked(root, some), || ignored(root, some))
+    })
+}
+
+/// The same for a project further up. What it ignores says nothing about the folders of a
+/// project inside it.
+pub fn about_from_above(root: &Path, questions: &[Question]) -> Vec<Answer> {
+    ask(questions, &|some| {
+        (tracked(root, some), Some(vec![false; some.len()]))
+    })
+}
+
+type Answers = (Option<Vec<Vec<String>>>, Option<Vec<bool>>);
+
+fn ask(questions: &[Question], git: &dyn Fn(&[Question]) -> Answers) -> Vec<Answer> {
     // A command line has room for 32,767 characters.
     let mut length = 0;
     let fits = |q: &&Question| {
@@ -124,11 +147,10 @@ pub fn about(root: &Path, questions: &[Question]) -> Vec<Answer> {
     };
     let n = questions.iter().take_while(fits).count();
     let (some, more) = questions.split_at(n.max(1).min(questions.len()));
-    let (tracked, ignored) = both(|| tracked(root, some), || ignored(root, some));
-    let mut out: Vec<Answer> = match (tracked, ignored) {
+    let mut out: Vec<Answer> = match git(some) {
         // One odd folder must not change what Git says about the others.
         (None, _) | (_, None) if some.len() > 1 => {
-            let alone = |q| about(root, slice::from_ref(q));
+            let alone = |q| ask(slice::from_ref(q), git);
             some.iter().flat_map(alone).collect()
         }
         (tracked, ignored) => {
@@ -142,7 +164,7 @@ pub fn about(root: &Path, questions: &[Question]) -> Vec<Answer> {
         }
     };
     if !more.is_empty() {
-        out.extend(about(root, more));
+        out.extend(ask(more, git));
     }
     out
 }
@@ -386,6 +408,23 @@ mod tests {
         assert_eq!(answers.len(), 401);
         assert!(answers[..400].iter().all(|a| a.ignored == Some(true)));
         assert_eq!(answers[400].tracked.as_ref().unwrap().len(), 1);
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    /// Git would go on looking further up, and that project knows nothing about the files.
+    #[test]
+    fn a_damaged_project_is_not_answered_for_by_the_one_around_it() {
+        let top = project("around");
+        let inner = top.join("c d");
+        fs::create_dir(inner.join(".git")).unwrap();
+        fs::write(inner.join(r".git\HEAD"), "broken").unwrap();
+        let odd = PathBuf::from(inner.to_str().unwrap().to_uppercase());
+        for root in [inner, odd] {
+            let [a] = &about(&root, &[ask("target", &[])])[..] else {
+                panic!("one answer")
+            };
+            assert_eq!((&a.tracked, a.ignored), (&None, None), "{root:?}");
+        }
         fs::remove_dir_all(top).unwrap();
     }
 }
