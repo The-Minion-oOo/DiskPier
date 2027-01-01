@@ -21,8 +21,13 @@ The Rust tests make small projects in a temporary folder and clear them. They co
 - folders that are open, being built, changed a moment ago or used by a running program;
 - a crash at each step, then putting the folder back or finishing;
 - files and folders that are added, changed or replaced after a crash, a second and third crash, and
-  a list that is missing, damaged or doesn't fit on the drive;
+  a list that is missing, damaged, from an older version or doesn't fit on the drive;
+- a file that is saved, replaced or edited at each step after the preview, also with its size and dates
+  restored, with all its times frozen, or through memory;
+- a new or changed `CACHEDIR.TAG` in folders of Cargo and of other tools;
 - eight download caches in a Git project, around one, or with files that Git gets after the preview;
+- up to three Git projects around each other, of which only one has the files, one is damaged, or one
+  appears after the preview;
 - a program that is ended while it clears, and a download cache of which only a part can go;
 - administrator rights, and Windows not saying which rights there are, with a stand-in for its
   answer;
@@ -33,7 +38,8 @@ The Rust tests make small projects in a temporary folder and clear them. They co
 - updates from a small server on the same PC: changed, unsigned, too big, cut off and slow
   answers, a page that is slower than the download, a click on an offer that was replaced, a window
   that closes or opens again, and a clearing that is still going on;
-- old installers next to folders that only look like them.
+- old installers next to copies, empty folders and others that only look like them, and one that
+  still runs.
 
 The drive that is full is a stand-in that takes only so many bytes. CI doesn't open the window.
 

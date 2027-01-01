@@ -62,8 +62,22 @@ in turn and while little else was running:
 | Labels of the whole drive, 3 times | 4.8 to 5.8 s | 5.1 to 5.2 s |
 
 Each preview number is the median of six, and there were two rounds. The first preview after
-making the files took 0.3 to 0.9 seconds in both. The list needs 24 bytes for each file or
-folder, so about 0.7 MB for 30,000.
+making the files took 0.3 to 0.9 seconds in both.
+
+After that I made DiskPier notice files that are replaced or edited with the old dates, and ask every
+Git project around a folder. This time more was running on the PC:
+
+| What | Before | After |
+| --- | ---: | ---: |
+| Preview of the made-up `node_modules`, 6 times | 169 and 179 ms | 176 and 177 ms |
+| The same with ten more websites in the project | 169 and 156 ms | 165 and 163 ms |
+| The same after removing those ten | 168 and 148 ms | 173 and 164 ms |
+| Clearing 30,000 small files, 3 times | 2.6 to 3.0 s | 4.2 to 6.3 s |
+| Most memory used by previews and clearing | 12.6 MB | 16.3 MB |
+
+Clearing takes longer because Windows writes out each file and looks it up in the journal before it
+goes. Three Git projects around a cache took no longer than one, because DiskPier asks them at the
+same time. The list needs 32 bytes for each file or folder, so about 1 MB for 30,000.
 
 ## Measure it yourself
 

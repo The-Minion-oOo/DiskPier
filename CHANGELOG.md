@@ -13,7 +13,7 @@ The first version, not released yet.
   stay, and nothing goes that the preview didn't show. Download caches that hold work in Git stay.
 - See what happened if a download cache could only be cleared partly.
 - Put back or finish a clearing that a crash interrupted. Finishing keeps what was added or changed
-  since.
+  since, even if it has the old size and dates.
 - Browse folders as a list or a map, and search them.
 - Set limits for free space and for each project.
 - Stay by the clock, scan once a day and start with Windows. All three are off at first.

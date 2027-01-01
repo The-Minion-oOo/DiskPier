@@ -42,17 +42,24 @@ leaves the old file.
 ## Clearing
 
 `inside.rs` and `locks.rs` in `diskpier-core` hold the rules for what a tool can make again.
-`diskpier-clean` uses them for the preview and again right before clearing. `plan.rs` keeps a
-number for each file that goes, made from its path, size and dates, and what isn't among
-those numbers is never deleted. The note on disk has their count and sum and the list of what
-stays.
+`diskpier-clean` uses them for the preview and again right before clearing. `plan.rs` opens each
+thing that goes and asks Windows about it, on four threads while the folders are still being read.
+What Windows lists for a whole folder isn't enough, because it can be out of date for a file with
+several names and says nothing about the journal.
 
-`list.rs` does the deleting. Before the first file goes, it saves 24 bytes for each one: a number
-for its path, one for what it is, and its space. What it is includes the number that Windows gave the
-file. Each file is opened so that nobody can write to it or move it, compared with the list and deleted
+`list.rs` keeps 32 bytes for each of them: a number for its path, one for what it is, one for its
+last change, and its space. What it is includes its number on the drive, its size and dates. The last
+change is a time and a place in the journal. This list comes from the preview, and the check right
+before clearing can only make it shorter. The note on disk has its count and sum, a number for Cargo's
+marker, and what stays. The list itself is saved before the first file goes.
+
+Each file is opened so that nobody can write to it or move it, compared with the list and deleted
 through the same handle. A folder is held open until it is empty. Finishing an interrupted
 clearing runs the same code with the saved list, so there is no other way to delete. A list
-with a wrong checksum counts as none.
+with a wrong checksum counts as none, and so does one from an older version.
+
+For Windows, deleting one of several names changes the file. `list.rs` remembers what its own deleting
+did, for as long as DiskPier runs, so the other names can go as well.
 
 `Session` keeps the running programs and the Git answers for all folders of one preview, so a
 preview of many folders asks only once. The library itself refuses to work with administrator
@@ -104,8 +111,10 @@ scan is stopped. A clearing, its preview, its result and putting things back are
 interrupted: the finished download waits for them.
 
 The installer stays in the temporary folder, because it runs after DiskPier ends. `leftover.rs` notes
-its version, size, checksum and time before. The next start removes a folder only if it fits such a
-note and has nothing else in it. Without an update key, it doesn't look.
+its version, size, checksum and time before, and right before it starts also which folder and file
+that is. The next start removes only those, and only if nothing else is in the folder. Should the note
+not say which ones, a folder has to fit and be the only one that does. Without an update key, it
+doesn't look.
 
 Two things these checks can't do. DiskPier keeps the whole installer in memory until it has
 checked it, and then writes it to your temporary folder and starts it. A program that already runs as you

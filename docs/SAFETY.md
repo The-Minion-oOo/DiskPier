@@ -24,7 +24,9 @@ Anything unknown is **Keep**. These are the only things that can be Rebuildable:
 
 These lower a folder from Rebuildable to a more careful label:
 
-- Git tracks files in it, or can't say that it's ignored.
+- Git tracks files in it, or can't say that it's ignored. If it lies in several Git projects, one
+  inside the other, DiskPier asks all of them. One that tracks a file in it, or doesn't answer, is
+  enough.
 - It's a download cache, and it is a project with a history itself, or it lies in one and Git
   tracks files in the cache or doesn't answer. A cache doesn't have to be ignored, so a user
   folder with a few settings in Git is fine. DiskPier can't ask Mercurial, Subversion or
@@ -83,13 +85,13 @@ Some things stay even though a tool made them, because they can be hard to get b
    didn't show, it leaves the folder alone. Then it writes a note to disk and moves the folder
    into its own holding folder in one step. If anything has the folder open, Windows refuses and
    nothing happens.
-5. It checks that it moved the folder you saw, and compares every file inside with the
-   preview. Your own files go back, and so does everything that is new or changed since then. The
-   project folder can't be moved or swapped for a link meanwhile.
-6. It saves a list of everything that may go, and then deletes the rest one by one. It opens each
-   file, compares it with the list and deletes exactly what it has open. What isn't in the list, or
-   isn't what it was any more, goes back to where the folder was. This doesn't use the Recycle
-   Bin, because the space would stay in use.
+5. It checks that it moved the folder you saw. Your own files go back, and so does everything
+   that is new since the preview. The project folder can't be moved or swapped for a link
+   meanwhile.
+6. It saves the list from the preview, and then deletes what is in it one by one. It opens each
+   file so that nobody can write to it, compares it with the list and deletes exactly what it has
+   open. What isn't in the list, or isn't what it was any more, goes back to where the folder was.
+   This doesn't use the Recycle Bin, because the space would stay in use.
 
 A download cache has several parts, and each one goes on its own. If one of them can't go, the
 ones before it are gone already. DiskPier then says **Only partly deleted** and lists
@@ -104,6 +106,17 @@ result says that too.
 Right before a clearing, DiskPier marks the last scan as out of date, until the new sizes are
 saved. If saving fails, it tells you. What was cleared is gone either way, and after a restart
 DiskPier scans again instead of showing old sizes.
+
+**How DiskPier knows a file again:** by the number it has on the drive, its size, its dates, the time
+of its last change, and where that change is in the journal that Windows keeps for the drive. A
+program can set the dates, and with some effort the time of the last change, but not the journal. So
+DiskPier notices another file with the same name, size and dates, and also an edit that restored the
+dates. It doesn't read the files themselves for that. What a program wrote through memory only gets
+into the journal when Windows writes it out, so DiskPier asks for that right before the
+comparison. On a drive without a journal it clears nothing.
+
+If a file has another name somewhere else, one name can go even if the file changed, because the other
+one still shows all of it. The last name only goes if nothing changed.
 
 ## If it's interrupted
 
@@ -122,8 +135,8 @@ When DiskPier finishes, files and folders that were added, changed or replaced s
 where the folder was, and it names them. If something with that name is there already, the new one
 gets a number, as in `notes.txt (kept 1)`. Another crash changes nothing about that.
 
-Notes from a version before the list existed count as if the list were missing. So does a list that
-didn't fit on a full drive.
+Notes and lists from an earlier build don't say enough about the files, so what they are about can only
+be put back. The same goes for a list that didn't fit on a full drive.
 
 ## What DiskPier never does
 
@@ -136,11 +149,13 @@ didn't fit on a full drive.
 
 ## Limits of these checks
 
-- DiskPier tells files apart by the number Windows gives them, their size and their dates. If a
-  program changes a file in the holding folder, keeps its size and sets the old date again,
-  DiskPier doesn't notice. Until deleting begins, it goes by size and dates only.
-- Git is asked about the project that is nearest to a cache. Settings that are kept in Git with a
-  history in another place, as some tools for dotfiles do, can't be seen from the cache.
+- The comparison starts with the preview. What you changed before it, more than ten minutes ago and
+  with the old dates restored, looks like part of the package or build.
+- Anything that touches a file counts as a change, even if its content is the same, such as another
+  name for it or a virus scanner that leaves a mark. DiskPier then keeps the file.
+- After a crash, a file of which DiskPier had deleted one of several names stays.
+- A history that is kept in another place, as some tools for dotfiles do, can't be seen from the
+  folder, so DiskPier doesn't ask that one.
 - DiskPier clears folders only on the drive that holds its data, which is
   normally `C:`. Other drives can be scanned.
 - A tool can be asked to build into a folder and be used by a program DiskPier
