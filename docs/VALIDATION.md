@@ -27,7 +27,9 @@ The Rust tests make small projects in a temporary folder and clear them. They co
 - a new or changed `CACHEDIR.TAG` in folders of Cargo and of other tools;
 - eight download caches in a Git project, around one, or with files that Git gets after the preview;
 - up to three Git projects around each other, of which only one has the files, one is damaged, or one
-  appears after the preview;
+  appears after the preview, and one that has its files in another place;
+- notes attached to a folder, names that no text can hold, and a file that another program reads by its
+  other name;
 - a program that is ended while it clears, and a download cache of which only a part can go;
 - administrator rights, and Windows not saying which rights there are, with a stand-in for its
   answer;
@@ -65,8 +67,11 @@ folder before I started it again:
 - Before anything was deleted, **Finish clearing** was refused because of the new files, and
   **Put back** returned every file.
 - After deleting had begun, **Finish clearing** deleted the rest. The new files, one that I had
-  changed and my notes were back in the folder, and the window named them.
+  edited with its old size and date, and my notes were back in the folder, and the window named them.
 - Without the list of what the preview showed, only **Put back** was offered.
+
+I ended an earlier build while it cleared 12,000 files, once before and once during the deleting. The
+current one didn't offer to finish, and put back everything that was left.
 
 While another program had the saved scan open, a clearing said that it worked and that the new
 sizes weren't saved. After a restart, DiskPier showed no old sizes until the next scan.
@@ -78,7 +83,7 @@ installer started. Closing the window, **Cancel** and loading the page again all
 download, and nothing was installed. An update that was ready during a clearing waited until I
 had closed its result. With the setting off, DiskPier sent no request. A click for an offer that
 another answer had replaced was refused. The next start removed the installer that DiskPier had
-noted and left three folders with similar names alone. The normal build has no key yet. It opened
+noted. It left an exact copy of it, an empty folder and three more with similar names alone. The normal build has no key yet. It opened
 as usual, and Settings said that it can't update itself.
 
 I also built an installer from a clean copy of the sources and signed it with a throwaway key

@@ -26,7 +26,7 @@ These lower a folder from Rebuildable to a more careful label:
 
 - Git tracks files in it, or can't say that it's ignored. If it lies in several Git projects, one
   inside the other, DiskPier asks all of them. One that tracks a file in it, or doesn't answer, is
-  enough.
+  enough. So is one that is set up to have its files in another place.
 - It's a download cache, and it is a project with a history itself, or it lies in one and Git
   tracks files in the cache or doesn't answer. A cache doesn't have to be ignored, so a user
   folder with a few settings in Git is fine. DiskPier can't ask Mercurial, Subversion or
@@ -91,6 +91,7 @@ Some things stay even though a tool made them, because they can be hard to get b
 6. It saves the list from the preview, and then deletes what is in it one by one. It opens each
    file so that nobody can write to it, compares it with the list and deletes exactly what it has
    open. What isn't in the list, or isn't what it was any more, goes back to where the folder was.
+   So does a folder that has data attached to itself, which Windows allows but no list shows.
    This doesn't use the Recycle Bin, because the space would stay in use.
 
 A download cache has several parts, and each one goes on its own. If one of them can't go, the
@@ -153,7 +154,11 @@ be put back. The same goes for a list that didn't fit on a full drive.
   with the old dates restored, looks like part of the package or build.
 - Anything that touches a file counts as a change, even if its content is the same, such as another
   name for it or a virus scanner that leaves a mark. DiskPier then keeps the file.
-- After a crash, a file of which DiskPier had deleted one of several names stays.
+- If a clearing stopped halfway, a file of which DiskPier had deleted one of several names can stay,
+  although nobody changed it.
+- Deleting one name of a file changes the file for Windows. DiskPier looks at it again right after that,
+  to know its own change. An edit that is made, and gets the old dates back, entirely between these two
+  steps would pass for DiskPier's. In a test that tried to hit that moment 148 times, none did.
 - A history that is kept in another place, as some tools for dotfiles do, can't be seen from the
   folder, so DiskPier doesn't ask that one.
 - DiskPier clears folders only on the drive that holds its data, which is

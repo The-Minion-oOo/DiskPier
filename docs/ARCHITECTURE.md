@@ -59,7 +59,7 @@ clearing runs the same code with the saved list, so there is no other way to del
 with a wrong checksum counts as none, and so does one from an older version.
 
 For Windows, deleting one of several names changes the file. `list.rs` remembers what its own deleting
-did, for as long as DiskPier runs, so the other names can go as well.
+did, until the next clearing starts, so the other names can go as well.
 
 `Session` keeps the running programs and the Git answers for all folders of one preview, so a
 preview of many folders asks only once. The library itself refuses to work with administrator
