@@ -69,15 +69,17 @@ Git project around a folder. This time more was running on the PC:
 
 | What | Before | After |
 | --- | ---: | ---: |
-| Preview of the made-up `node_modules`, 6 times | 169 and 179 ms | 176 and 177 ms |
-| The same with ten more websites in the project | 169 and 156 ms | 165 and 163 ms |
-| The same after removing those ten | 168 and 148 ms | 173 and 164 ms |
-| Clearing 30,000 small files, 3 times | 2.6 to 3.0 s | 4.2 to 6.3 s |
+| Preview of the made-up `node_modules`, 6 times | 145 and 148 ms | 169 and 169 ms |
+| The same with ten more websites in the project | 141 and 139 ms | 166 and 161 ms |
+| The same after removing those ten | 140 and 140 ms | 160 and 160 ms |
+| Clearing 30,000 small files, 6 times | 2.1 to 3.3 s | 4.0 to 6.3 s |
 | Most memory used by previews and clearing | 12.6 MB | 16.3 MB |
+| Finishing it with about 25,000 files left, twice | 3.7 and 7.8 s | 8.3 and 9.5 s |
 
-Clearing takes longer because Windows writes out each file and looks it up in the journal before it
-goes. Three Git projects around a cache took no longer than one, because DiskPier asks them at the
-same time. The list needs 32 bytes for each file or folder, so about 1 MB for 30,000.
+About half of what the preview takes longer is one more question for Git: whether the files of the
+project are where DiskPier looks. Clearing takes longer because Windows writes out each file and looks
+it up in the journal before it goes. Three Git projects around a cache of 30,000 files took 1.5 seconds,
+as one did, because DiskPier asks them at the same time. The list needs 32 bytes for each file or folder, so about 1 MB for 30,000.
 
 ## Measure it yourself
 
