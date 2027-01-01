@@ -688,6 +688,7 @@ version = "0.1.0"
 dependencies = [
  "diskpier-clean",
  "diskpier-core",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",
@@ -704,6 +705,8 @@ name = "diskpier-clean"
 version = "0.1.0"
 dependencies = [
  "diskpier-core",
+ "serde",
+ "serde_json",
  "windows-sys 0.101.0",
 ]
 
@@ -712,6 +715,7 @@ name = "diskpier-core"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide 0.9.1",
+ "serde_json",
  "windows-sys 0.101.0",
 ]
 

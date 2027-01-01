@@ -5,6 +5,7 @@
 
 mod clearing;
 mod limits;
+mod offers;
 mod results;
 mod scanning;
 mod settings;
@@ -18,7 +19,7 @@ use std::{
     env,
     path::PathBuf,
     process::ExitCode,
-    sync::{Mutex, MutexGuard, RwLock, atomic::Ordering::Relaxed},
+    sync::{Mutex, MutexGuard, RwLock, TryLockError, atomic::Ordering::Relaxed},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -29,7 +30,8 @@ use tauri::{
     ipc::Channel, webview::PageLoadEvent, window::Color,
 };
 
-use clearing::{Clearing, Entry, Outcome};
+use clearing::{Clearing, Outcome};
+use diskpier_clean::Entry;
 use diskpier_core::{drives, space};
 use results::{Results, Summary};
 use scanning::Running;
@@ -51,6 +53,8 @@ struct App {
     opening: Mutex<()>,
     /// The page a new window shows first.
     first: Mutex<Option<&'static str>>,
+    /// Held while limits are compared with what was told before.
+    telling: Mutex<()>,
     update: update::Found,
 }
 
@@ -70,6 +74,30 @@ fn json(value: &impl Serialize) -> Answer<tauri::ipc::Response> {
 }
 
 impl App {
+    fn new(data: PathBuf, clearing: Clearing, settings: Settings) -> Self {
+        Self {
+            clearing,
+            data,
+            settings: Mutex::new(settings),
+            results: RwLock::default(),
+            running: Running::default(),
+            work: Mutex::default(),
+            opening: Mutex::default(),
+            first: Mutex::default(),
+            telling: Mutex::default(),
+            update: update::Found::default(),
+        }
+    }
+
+    /// A crash in something that had this to itself doesn't keep others waiting for good.
+    fn try_alone(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.work.try_lock() {
+            Ok(alone) => Some(alone),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
     fn alone(&self) -> Answer<MutexGuard<'_, ()>> {
         // Something that was told to stop may need a moment.
         let asked = Instant::now();
@@ -77,7 +105,7 @@ impl App {
             if self.clearing.has_ended() {
                 return Err("DiskPier is closing.".into());
             }
-            if let Ok(alone) = self.work.try_lock() {
+            if let Some(alone) = self.try_alone() {
                 return Ok(alone);
             }
             if asked.elapsed() > Duration::from_secs(5) {
@@ -156,10 +184,15 @@ struct Start<'a> {
     version: &'a str,
     summary: Option<&'a Summary>,
     cleared: Vec<Entry>,
+    /// Whether this build can update itself.
+    updates: bool,
+    /// The page sends this number back when it wants to install something.
+    window: Option<u64>,
+    update: offers::View,
 }
 
 #[tauri::command(async)]
-fn start(app: State<App>) -> Answer<tauri::ipc::Response> {
+fn start(handle: AppHandle, app: State<App>) -> Answer<tauri::ipc::Response> {
     app.recall();
     let results = app.results.read().unwrap();
     json(&Start {
@@ -174,7 +207,10 @@ fn start(app: State<App>) -> Answer<tauri::ipc::Response> {
         first: app.first.lock().unwrap().take(),
         version: env!("CARGO_PKG_VERSION"),
         summary: results.as_ref().map(|r| &r.summary),
-        cleared: clearing::log(&app.data),
+        cleared: app.clearing.history(),
+        updates: update::is_possible(&handle),
+        window: app.update.window(),
+        update: app.update.view(),
     })
 }
 
@@ -258,21 +294,29 @@ fn check(
     app: State<App>,
     at: i64,
     ids: Vec<usize>,
+    dialog: u64,
     progress: Channel<usize>,
 ) -> Answer<tauri::ipc::Response> {
+    let control = app.clearing.control(dialog);
+    app.clearing.show(dialog, &control);
     let _alone = app.alone()?;
     let wanted = app.with(at, |r| {
         let path = |id| r.clearable(id).map(|p| (id, p));
         let found: Option<Vec<_>> = ids.into_iter().map(path).collect();
         found.ok_or_else(|| "One of those can't be cleared.".into())
     })?;
-    json(&app.clearing.check(at, wanted, |n| drop(progress.send(n)))?)
+    json(
+        &app.clearing
+            .check(at, wanted, &control, |n| drop(progress.send(n)))?,
+    )
 }
 
 #[derive(Serialize)]
 struct Cleared {
     outcomes: Vec<Outcome>,
     free: u64,
+    /// How much more free space there is. Other programs change this all the time.
+    gained: i64,
 }
 
 /// Exists while files are being moved or deleted. A window closed meanwhile only
@@ -304,46 +348,66 @@ fn clear(
     handle: AppHandle,
     app: State<App>,
     token: u64,
+    dialog: u64,
     progress: Channel<usize>,
 ) -> Answer<tauri::ipc::Response> {
+    let control = app.clearing.control(dialog);
+    app.clearing.show(dialog, &control);
     let _alone = app.alone()?;
     let _deleting = Deleting::start(handle);
-    let (at, outcomes) = app.clearing.clear(token, |n| drop(progress.send(n)))?;
-    let gone: Vec<&Outcome> = outcomes.iter().filter(|o| o.problem.is_none()).collect();
-    // The clearing itself worked, so nothing from here on is worth an error.
-    if !gone.is_empty() {
-        let bytes = gone.iter().map(|o| o.size).sum();
-        let _ = clearing::remember(&app.data, bytes, gone.len());
-    }
-    app.recall();
     let free = |drive| space(format!("{drive}:\\").as_ref()).map_or(0, |s| s.free);
+    let before = free(app.drive());
+    let (at, outcomes) = (app.clearing).clear(token, &control, |n| drop(progress.send(n)))?;
+    let gone: Vec<(usize, Option<u64>)> = outcomes
+        .iter()
+        .filter(|o| o.problem.is_none() || o.bytes > 0)
+        .map(|o| (o.id, o.problem.as_ref().map(|_| o.bytes)))
+        .collect();
+    // The clearing itself worked, so nothing from here on is worth an error.
+    app.recall();
     let free = match app.results.write().unwrap().as_mut() {
         Some(results) if results.summary.at == at => {
             let drive = results.summary.drive;
-            let ids: Vec<usize> = gone.iter().map(|o| o.id).collect();
-            results.cleared(&ids, free(drive));
+            results.cleared(&gone, free(drive));
             let _ = results.save(&scanning::results_file(&app.data, drive));
             results.summary.free
         }
         _ => free(app.drive()),
     };
-    json(&Cleared { outcomes, free })
+    json(&Cleared {
+        outcomes,
+        free,
+        gained: free as i64 - before as i64,
+    })
 }
 
 /// Stops before the next folder. The one being cleared is finished first.
 #[tauri::command(async)]
-fn stop_clearing(app: State<App>) {
-    app.clearing.stop();
+fn stop_clearing(app: State<App>, dialog: u64) {
+    app.clearing.halt(dialog);
+}
+
+/// Nobody is reading it any more. A preview that wasn't agreed to is forgotten.
+#[tauri::command(async)]
+fn close_dialog(app: State<App>, dialog: u64) {
+    app.clearing.close(dialog);
 }
 
 #[tauri::command(async)]
-fn leftovers(app: State<App>) -> Answer<tauri::ipc::Response> {
+fn leftovers(app: State<App>, dialog: u64) -> Answer<tauri::ipc::Response> {
+    let control = app.clearing.control(dialog);
     let _alone = app.alone()?;
-    json(&app.clearing.leftovers()?)
+    let left = app.clearing.leftovers()?;
+    if !left.is_empty() {
+        app.clearing.show(dialog, &control);
+    }
+    json(&left)
 }
 
 #[tauri::command(async)]
-fn settle(handle: AppHandle, app: State<App>, undo: bool) -> Answer<()> {
+fn settle(handle: AppHandle, app: State<App>, undo: bool, dialog: u64) -> Answer<()> {
+    let control = app.clearing.control(dialog);
+    app.clearing.show(dialog, &control);
     let _alone = app.alone()?;
     let _deleting = Deleting::start(handle);
     app.clearing.settle(undo)
@@ -401,7 +465,7 @@ fn project_page(app: State<App>, page: Page) -> Answer<()> {
     let address = match page {
         Page::Project => PROJECT.to_owned(),
         Page::Label => format!("{PROJECT}/issues/new?template=wrong_label.yml"),
-        Page::News => app.update.notes().ok_or("Check for updates first.")?,
+        Page::News => update::notes(&app.update).ok_or("Check for updates first.")?,
     };
     tauri_plugin_opener::open_url(address, None::<&str>).map_err(|e| e.to_string())
 }
@@ -412,22 +476,41 @@ async fn aside<T: Send + 'static>(job: impl FnOnce() -> Answer<T> + Send + 'stat
     done.map_err(|e| e.to_string())?
 }
 
-/// The number of a newer version, or `null`.
 #[tauri::command]
-async fn look_for_update(handle: AppHandle, asked: bool) -> Answer<Option<String>> {
+async fn look_for_update(handle: AppHandle, asked: bool) -> Answer<update::Looked> {
     aside(move || update::look(&handle, asked)).await
 }
 
+/// Installs one offer, if the window that asks for it stays open until then. It only
+/// returns if that didn't work.
 #[tauri::command]
-async fn install_update(handle: AppHandle) -> Answer<()> {
-    aside(move || update::install(&handle)).await
+async fn install_update(
+    handle: AppHandle,
+    window: u64,
+    offer: u64,
+    progress: Channel<offers::View>,
+) -> Answer<update::Stopped> {
+    aside(move || Ok(update::install(&handle, window, offer, &progress))).await
+}
+
+/// Stops a download, or the wait for its turn.
+#[tauri::command(async)]
+fn cancel_update(app: State<App>, window: u64) -> offers::View {
+    app.update.cancel(window);
+    app.update.view()
+}
+
+#[tauri::command(async)]
+fn put_off_update(app: State<App>, offer: u64) -> offers::View {
+    app.update.later(offer);
+    app.update.view()
 }
 
 /// A scan without a window. A window that opens meanwhile stops it.
 fn scan_quietly(handle: &AppHandle) -> Answer<bool> {
     let app = handle.state::<App>();
     let opening = app.opening.lock().unwrap();
-    let Ok(_alone) = app.work.try_lock() else {
+    let Some(_alone) = app.try_alone() else {
         return Ok(false);
     };
     if app.clearing.has_ended() || handle.get_webview_window(WINDOW).is_some() {
@@ -473,6 +556,7 @@ fn quit(handle: &AppHandle) {
     let handle = handle.clone();
     thread::spawn(move || {
         let app = handle.state::<App>();
+        app.update.end();
         app.clearing.end();
         app.running.stop();
         // Whoever holds this is saving something, or moving a person's files.
@@ -483,6 +567,7 @@ fn quit(handle: &AppHandle) {
 
 fn open_window(handle: &AppHandle) -> tauri::Result<()> {
     let settings = handle.state::<App>().settings();
+    let number = handle.state::<App>().update.open();
     let (width, height, maximized) = settings.window.unwrap_or((1180.0, 820.0, false));
     let window = WebviewWindowBuilder::new(handle, WINDOW, WebviewUrl::default())
         .title("DiskPier")
@@ -494,8 +579,15 @@ fn open_window(handle: &AppHandle) -> tauri::Result<()> {
         .theme(settings.theme.theme())
         // Shown once there is something to see, so it doesn't flash.
         .visible(false)
-        .on_page_load(|window, page| {
-            if page.event() == PageLoadEvent::Finished {
+        .on_page_load(move |window, page| match page.event() {
+            // F5 makes a new page too, which knows nothing of what the old one agreed to.
+            PageLoadEvent::Started => {
+                let app = window.state::<App>();
+                app.update.cancel(number);
+                app.clearing.stop();
+                app.running.stop();
+            }
+            PageLoadEvent::Finished => {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
@@ -509,6 +601,8 @@ fn open_window(handle: &AppHandle) -> tauri::Result<()> {
                 return;
             };
             remember_size(&app, &window);
+            // It may come back before it is really gone, but not with this permission.
+            app.update.cancel(number);
             if app.clearing.running.load(Relaxed) {
                 // Finish the folder being cleared first. `Deleting` then closes it.
                 app.clearing.stop();
@@ -522,6 +616,10 @@ fn open_window(handle: &AppHandle) -> tauri::Result<()> {
         }
         WindowEvent::Destroyed => {
             let app = handle.state::<App>();
+            // There may be a new window already, and this is none of its business.
+            if !app.update.close(number) {
+                return;
+            }
             app.clearing.stop();
             app.running.stop();
             // Not here: something may still be reading them.
@@ -601,27 +699,24 @@ fn main() -> ExitCode {
             check,
             clear,
             stop_clearing,
+            close_dialog,
             leftovers,
             settle,
             choose_drive,
             start_with_windows,
             project_page,
             look_for_update,
-            install_update
+            install_update,
+            cancel_update,
+            put_off_update
         ])
         .setup(move |tauri| {
             let handle = tauri.handle();
-            tauri.manage(App {
-                clearing: Clearing::new(&data),
-                data,
-                results: RwLock::default(),
-                running: Running::default(),
-                work: Mutex::default(),
-                opening: Mutex::default(),
-                first: Mutex::default(),
-                update: update::Found::default(),
-                settings: Mutex::new(settings.clone()),
-            });
+            let clearing = Clearing::new(&data);
+            if !clearing.practice {
+                update::tidy(&tauri.package_info().name);
+            }
+            tauri.manage(App::new(data, clearing, settings.clone()));
             if settings.tray {
                 tray::set(handle, true)?;
             }

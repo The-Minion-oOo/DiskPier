@@ -16,6 +16,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 diskpier-clean = { path = "../crates/diskpier-clean" }
 diskpier-core = { path = "../crates/diskpier-core" }
+# Only to read the small file about the latest release, which the updater reads without a
+# limit. The updater already brings it along.
+reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon"] }
@@ -29,3 +32,6 @@ windows = { version = "0.101", features = [
   "Win32_System_Registry",
 ] }
 winreg = "0.56"
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

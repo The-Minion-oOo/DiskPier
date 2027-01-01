@@ -15,12 +15,15 @@
     "allow-check",
     "allow-clear",
     "allow-stop-clearing",
+    "allow-close-dialog",
     "allow-leftovers",
     "allow-settle",
     "allow-choose-drive",
     "allow-start-with-windows",
     "allow-project-page",
     "allow-look-for-update",
-    "allow-install-update"
+    "allow-install-update",
+    "allow-cancel-update",
+    "allow-put-off-update"
   ]
 }
