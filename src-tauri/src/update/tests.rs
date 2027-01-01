@@ -1,7 +1,8 @@
 //! The updater against a server on this PC. Its answers are signed with a throwaway key.
 
 use std::{
-    io::{BufRead, BufReader, Write},
+    env, fs,
+    io::{self, BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
     process,
@@ -9,6 +10,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering::Relaxed},
     },
+    time::Instant,
 };
 
 use serde_json::json;
@@ -190,6 +192,7 @@ impl Lab {
         let done = carry_out(
             &app,
             &job.unwrap(),
+            &agent(&self.handle),
             QUICK,
             || {},
             |bytes| {
@@ -313,6 +316,89 @@ fn oversized_update_responses_are_rejected() {
     assert_eq!((LIMITS.manifest, LIMITS.installer), (64_000, 64_000_000));
 }
 
+/// The page can be slower than the download. Nothing waits for it, and nothing piles up.
+#[test]
+fn a_slow_page_makes_no_backlog() {
+    let lab = Lab::new();
+    let sent = Arc::new(Mutex::new(0));
+    let count = sent.clone();
+    lab.sends(move |out| {
+        answer(out, 200, None, b"");
+        *count.lock().unwrap() = endless(out);
+    });
+    lab.says_json(&lab.release("0.2.0", "good"));
+    let update = newest(&lab.handle, QUICK).unwrap().unwrap();
+    // It stops right at the limit, although the page is busy with the first number until
+    // everything has arrived.
+    let told = std::cell::Cell::new(0);
+    let slow = |_| {
+        told.set(told.get() + 1);
+        thread::sleep(Duration::from_millis(500));
+    };
+    let got = fetch(&update, "", QUICK, || false, slow);
+    assert_eq!(got, Err(Problem::TooBig));
+    assert!(told.get() <= 1, "{} numbers were waiting", told.get());
+    thread::sleep(Duration::from_millis(200));
+    // What the network itself holds back comes on top.
+    let sent = *sent.lock().unwrap();
+    assert!((400_000..10_000_000).contains(&sent), "{sent}");
+}
+
+/// What is kept in memory never gets more room than the limit, not even for a moment.
+#[test]
+fn a_download_never_gets_more_room_than_the_limit() {
+    let lab = Lab::new();
+    let time = (QUICK.silence, QUICK.download);
+    let get = |limit| {
+        let (address, meter) = (format!("{}/setup.exe", lab.base), Meter::default());
+        let bytes = block_on(load(&address, "", limit, time, &meter));
+        (bytes, meter.got.into_inner())
+    };
+    for length in [Some(300_000), None] {
+        lab.sends(move |out| answer(out, 200, length, &setup()));
+        let (bytes, got) = get(300_001);
+        let bytes = bytes.unwrap();
+        assert!(bytes == setup() && got == 300_000);
+        assert!(bytes.capacity() <= 300_001, "{}", bytes.capacity());
+        // One byte too many is refused before it is kept.
+        let (bytes, got) = get(300_000);
+        assert_eq!(bytes, Err(Problem::TooBig));
+        assert!(got < 300_000, "{got}");
+    }
+}
+
+/// The same version is on offer again, but signed as something else. A click on what the page
+/// showed before downloads nothing.
+#[test]
+fn a_click_on_an_answer_that_was_replaced_downloads_nothing() {
+    let lab = Lab::new();
+    lab.sends(|out| answer(out, 200, Some(300_000), &setup()));
+    let (app, old) = (lab.app(), lab.offer());
+    lab.says_json(&lab.release("0.2.0", "otherKey"));
+    look_within(&lab.handle, &app, true, QUICK).unwrap();
+    let asked = lab.requests();
+    let window = app.update.window().unwrap();
+    assert!(app.update.begin(window, old).is_err());
+    assert_eq!(lab.requests(), asked);
+    // And back again.
+    assert_eq!(lab.install(|| Ok(())), (Ok(()), 1));
+}
+
+/// Starting DiskPier without a key leaves the temporary folder alone, whatever is in there.
+#[test]
+fn a_build_that_cannot_update_never_tidies() {
+    for (key, goes) in [(String::new(), false), (fixture("key"), true)] {
+        let lab = Lab::with(&key, false);
+        let temp = lab.data.join("temp");
+        let folder = temp.join("DiskPier-0.2.0-updater-aB3xYz");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("DiskPier-0.2.0-installer.exe"), "x").unwrap();
+        leftover::note(&lab.data, "0.2.0", b"x", now()).unwrap();
+        tidy(&lab.handle, &lab.data, &temp);
+        assert_eq!(folder.exists(), !goes);
+    }
+}
+
 #[test]
 fn only_an_installer_with_the_right_signature_is_started() {
     let lab = Lab::new();
@@ -348,14 +434,14 @@ fn only_an_installer_with_the_right_signature_is_started() {
     for signature in ["otherKey", "olderVersion", "noVersion"] {
         lab.says_json(&lab.release("0.2.0", signature));
         let update = newest(&lab.handle, QUICK).unwrap().unwrap();
-        let got = fetch(&update, QUICK, || false, |_| {});
+        let got = fetch(&update, "", QUICK, || false, |_| {});
         assert_eq!(got, Err(Problem::Unsigned), "{signature}");
         assert!(update.install(setup()).is_err(), "{signature}");
     }
     // A good installer of 0.2.0 can't be passed off as 0.3.0.
     lab.says_json(&lab.release("0.3.0", "good"));
     let update = newest(&lab.handle, QUICK).unwrap().unwrap();
-    let got = fetch(&update, QUICK, || false, |_| {});
+    let got = fetch(&update, "", QUICK, || false, |_| {});
     assert_eq!(got, Err(Problem::Unsigned));
 }
 
@@ -390,7 +476,7 @@ fn a_window_that_closes_takes_its_permission_along() {
         let scan = app.work.lock().unwrap();
         let begun = Instant::now();
         let done = thread::scope(|s| {
-            let run = || carry_out(&app, &job, QUICK, || {}, |_| panic!("it was started"));
+            let run = || carry_out(&app, &job, "", QUICK, || {}, |_| panic!("it was started"));
             let run = s.spawn(run);
             thread::sleep(Duration::from_millis(300));
             app.update.close(app.update.window().unwrap());
@@ -434,7 +520,7 @@ fn clearing_cannot_be_interrupted_by_update() {
                 assert!(app.work.try_lock().is_err(), "another one could begin");
                 Ok(())
             };
-            let done = carry_out(app, job, QUICK, tell, launch);
+            let done = carry_out(app, job, "", QUICK, tell, launch);
             (done, told.into_inner().unwrap())
         });
         thread::sleep(Duration::from_millis(5600));
@@ -455,7 +541,7 @@ fn clearing_cannot_be_interrupted_by_update() {
     let job = app.update.begin(window, offer).unwrap();
     let clearing = app.work.lock().unwrap();
     thread::scope(|s| {
-        let run = || carry_out(&app, &job, QUICK, || {}, |_| panic!("it was started"));
+        let run = || carry_out(&app, &job, "", QUICK, || {}, |_| panic!("it was started"));
         let run = s.spawn(run);
         thread::sleep(Duration::from_millis(500));
         app.update.end();
@@ -483,7 +569,7 @@ fn an_update_waits_until_the_result_was_read() {
                 let view = serde_json::to_value(app.update.view()).unwrap();
                 told.lock().unwrap().push(view["job"]["stage"].clone());
             };
-            carry_out(&app, &job, QUICK, tell, |_| {
+            carry_out(&app, &job, "", QUICK, tell, |_| {
                 assert_eq!(read.load(Relaxed), 1, "nobody could read it");
                 Ok(())
             })
@@ -602,7 +688,14 @@ fn old_installers_are_removed_and_nothing_else() {
         "DiskPier-0.5.0-updater-file",
     ];
     stays.iter().for_each(|f| put(f));
-    tidy_in(&temp, "DiskPier").unwrap();
+    // DiskPier noted these two when it put them there.
+    let data = env::temp_dir().join(format!("diskpier-tidy-data-{}", process::id()));
+    fs::create_dir_all(&data).unwrap();
+    for version in ["0.2.0", "0.3.0"] {
+        leftover::note(&data, version, b"x", now()).unwrap();
+    }
+    leftover::tidy(&temp, &data, "DiskPier").unwrap();
+    fs::remove_dir_all(data).unwrap();
     assert!(stays.iter().all(|f| temp.join(f).exists()));
     assert_eq!(fs::read_dir(&temp).unwrap().count(), stays.len());
     fs::remove_dir_all(temp).unwrap();

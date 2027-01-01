@@ -2,11 +2,15 @@
 //! only part of DiskPier that goes online. `offers.rs` keeps track of who agreed to what.
 
 use std::{
-    env, fmt, fs, io,
+    fmt,
     path::Path,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -18,7 +22,7 @@ use tauri::{
 use tauri_plugin_updater::{Error, Update, Updater, UpdaterExt};
 
 use crate::{
-    Answer, App, PROJECT, WINDOW, now,
+    Answer, App, PROJECT, WINDOW, leftover, now,
     offers::{CLOSED, Job, Offers, Stage, View},
     remember_size,
     settings::Settings,
@@ -124,10 +128,34 @@ fn agent<R: Runtime>(handle: &AppHandle<R>) -> String {
     format!("DiskPier/{}", handle.package_info().version)
 }
 
-/// Reads `latest.json` and no more of it than the limit.
-async fn read(address: &str, agent: &str, limits: Limits) -> Result<Value, Problem> {
+/// How far a download is. Each part replaces these numbers, so nothing piles up while
+/// nobody reads them.
+#[derive(Default)]
+struct Meter {
+    got: AtomicU64,
+    /// Zero as long as it isn't known.
+    all: AtomicU64,
+}
+
+impl Meter {
+    fn percent(&self) -> Option<u8> {
+        let (got, all) = (self.got.load(Relaxed), self.all.load(Relaxed));
+        (all > 0).then(|| (got * 100 / all).min(100) as u8)
+    }
+}
+
+/// Reads what is at `address`, as long as it's smaller than `limit`. `silence` is how long
+/// it may take without a single byte, and `time` how long in all.
+async fn load(
+    address: &str,
+    agent: &str,
+    limit: u64,
+    (silence, time): (Duration, Duration),
+    meter: &Meter,
+) -> Result<Vec<u8>, Problem> {
     let client = reqwest::Client::builder()
-        .timeout(limits.answer)
+        .read_timeout(silence)
+        .timeout(time)
         // Redirects can't leave HTTPS either.
         .https_only(address.starts_with("https:"))
         .build();
@@ -140,28 +168,29 @@ async fn read(address: &str, agent: &str, limits: Limits) -> Result<Value, Probl
     if answer.status() != 200 {
         return Err(Problem::Unreachable);
     }
-    if answer
-        .content_length()
-        .is_some_and(|n| n >= limits.manifest)
-    {
+    let all = answer.content_length();
+    if all.is_some_and(|all| all >= limit) {
         return Err(Problem::TooBig);
     }
-    let mut text = Vec::new();
+    meter.all.store(all.unwrap_or(0), Relaxed);
+    // All the room it will ever get. Windows hands it out only as it's filled.
+    let mut bytes = Vec::with_capacity(all.unwrap_or(limit) as usize);
     while let Some(part) = answer.chunk().await.map_err(|_| Problem::Unreachable)? {
-        if (text.len() + part.len()) as u64 >= limits.manifest {
+        let got = (bytes.len() + part.len()) as u64;
+        // Before it is kept, and not after.
+        if got >= limit {
             return Err(Problem::TooBig);
         }
-        text.extend(part);
+        bytes.extend_from_slice(&part);
+        meter.got.store(got, Relaxed);
     }
-    serde_json::from_slice(&text).map_err(|_| Problem::Odd)
+    Ok(bytes)
 }
 
-fn updater<R: Runtime>(handle: &AppHandle<R>, secure: bool) -> Result<Updater, Error> {
+fn updater<R: Runtime>(handle: &AppHandle<R>) -> Result<Updater, Error> {
     let leaving = handle.clone();
     handle
         .updater_builder()
-        .header(USER_AGENT, agent(handle))?
-        .configure_client(move |client| client.https_only(secure))
         // It would start again the way it was started now, which can be without a window.
         .restart_after_install(false)
         .installer_arg("/R")
@@ -173,67 +202,58 @@ fn updater<R: Runtime>(handle: &AppHandle<R>, secure: bool) -> Result<Updater, E
 /// The newer version, if there is one. Takes as long as GitHub does.
 fn newest<R: Runtime>(handle: &AppHandle<R>, limits: Limits) -> Result<Option<Update>, Problem> {
     let from = endpoint(handle).ok_or(Problem::Odd)?;
-    let release = block_on(read(from, &agent(handle), limits))?;
-    let secure = from.starts_with("https:");
-    let found = updater(handle, secure).and_then(|u| u.restore_update(release));
-    let Some(mut update) = found.map_err(|_| Problem::Odd)? else {
+    let (agent, meter) = (agent(handle), Meter::default());
+    let time = (limits.answer, limits.answer);
+    let release = block_on(load(from, &agent, limits.manifest, time, &meter))?;
+    let release = serde_json::from_slice(&release).map_err(|_| Problem::Odd)?;
+    let found = updater(handle).and_then(|u| u.restore_update(release));
+    let Some(update) = found.map_err(|_| Problem::Odd)? else {
         return Ok(None);
     };
     let only = installer(from, &handle.package_info().name, &update.version);
     if only.as_deref() != Some(update.download_url.as_str()) {
         return Err(Problem::Odd);
     }
-    update.timeout = Some(limits.download);
     Ok(Some(update))
 }
 
 /// Downloads an installer and checks who signed it. `is_over` can stop it at any moment.
-/// `tell` gets how much is there, in percent if that is known.
+/// `tell` gets how much is there, in percent if that is known. However slow it is, it only
+/// ever gets the latest number.
 fn fetch(
     update: &Update,
+    agent: &str,
     limits: Limits,
     is_over: impl Fn() -> bool,
     tell: impl Fn(Option<u8>),
 ) -> Result<Vec<u8>, Problem> {
-    enum News {
-        Part(u64, Option<u64>),
-        Done(Result<Vec<u8>, Error>),
-    }
-    let (send, news) = mpsc::channel();
-    let (parts, update) = (send.clone(), update.clone());
-    let task = async_runtime::spawn(async move {
-        let part = |n: usize, all| drop(parts.send(News::Part(n as u64, all)));
-        let done = update.download(part, || {}).await;
-        let _ = send.send(News::Done(done));
+    let meter = Arc::new(Meter::default());
+    let (send, done) = mpsc::sync_channel(1);
+    let task = async_runtime::spawn({
+        let (address, agent) = (update.download_url.to_string(), agent.to_owned());
+        let meter = meter.clone();
+        async move {
+            let time = (limits.silence, limits.download);
+            let bytes = load(&address, &agent, limits.installer, time, &meter).await;
+            let _ = send.send(bytes);
+        }
     });
-    let (mut got, mut heard) = (0, Instant::now());
-    let done = loop {
+    let bytes = loop {
         if is_over() {
             break Err(Problem::Stopped);
         }
-        match news.recv_timeout(Duration::from_millis(100)) {
-            Ok(News::Part(n, all)) => {
-                got += n;
-                heard = Instant::now();
-                if got.max(all.unwrap_or(0)) >= limits.installer {
-                    break Err(Problem::TooBig);
-                }
-                let percent = |all: u64| (got * 100 / all.max(1)).min(100) as u8;
-                tell(all.map(percent));
-            }
-            Ok(News::Done(done)) => {
-                break done.map_err(|e| match e {
-                    Error::Reqwest(_) | Error::Network(_) => Problem::Cut,
-                    _ => Problem::Unsigned,
-                });
-            }
-            Err(RecvTimeoutError::Timeout) if heard.elapsed() < limits.silence => {}
-            Err(_) => break Err(Problem::Cut),
+        match done.recv_timeout(Duration::from_millis(100)) {
+            Ok(Ok(bytes)) => break Ok(bytes),
+            Ok(Err(Problem::TooBig)) => break Err(Problem::TooBig),
+            Err(RecvTimeoutError::Timeout) => tell(meter.percent()),
+            Ok(Err(_)) | Err(_) => break Err(Problem::Cut),
         }
     };
     // Ends the connection too, if there still is one.
     task.abort();
-    done
+    let bytes = bytes?;
+    update.verify(&bytes).map_err(|_| Problem::Unsigned)?;
+    Ok(bytes)
 }
 
 /// How a check ended, if nothing went wrong.
@@ -377,12 +397,14 @@ fn try_to(handle: &AppHandle, window: u64, offer: u64, progress: &Channel<View>)
         if let Some(window) = handle.get_webview_window(WINDOW) {
             remember_size(&app, &window);
         }
+        // Without a note, its installer just stays in the temporary folder.
+        let _ = leftover::note(&app.data, &job.what.version, bytes, now());
         job.what.install(bytes).inspect_err(|_| {
             // The icon goes right before the installer starts.
             let _ = tray::set(handle, app.settings().tray);
         })
     };
-    carry_out(&app, &job, LIMITS, tell, launch)
+    carry_out(&app, &job, &agent(handle), LIMITS, tell, launch)
 }
 
 /// Everything between the click and the installer. `launch` is the last step, and nothing
@@ -390,6 +412,7 @@ fn try_to(handle: &AppHandle, window: u64, offer: u64, progress: &Channel<View>)
 fn carry_out(
     app: &App,
     job: &Job<Update>,
+    agent: &str,
     limits: Limits,
     tell: impl Fn(),
     launch: impl FnOnce(&[u8]) -> Result<(), Error>,
@@ -399,7 +422,8 @@ fn carry_out(
             tell();
         }
     };
-    let bytes = fetch(&job.what, limits, || job.is_over(), percent).map_err(|e| e.to_string())?;
+    let bytes = fetch(&job.what, agent, limits, || job.is_over(), percent);
+    let bytes = bytes.map_err(|e| e.to_string())?;
     let _alone = take_turn(app, job, &tell).map_err(|e| e.to_string())?;
     if !job.may_start() {
         return Err(CLOSED.into());
@@ -408,28 +432,13 @@ fn carry_out(
     launch(&bytes).map_err(|e| format!("Couldn't start the installer: {e}"))
 }
 
-/// An installer stays in the temporary folder, because it still runs when DiskPier ends.
-/// This removes the ones from earlier updates.
-pub fn tidy(name: &str) {
-    let name = name.to_owned();
-    thread::spawn(move || tidy_in(&env::temp_dir(), &name));
-}
-
-fn tidy_in(temp: &Path, name: &str) -> io::Result<()> {
-    for folder in fs::read_dir(temp)?.flatten() {
-        let full = folder.file_name().to_string_lossy().into_owned();
-        let version = full
-            .strip_prefix(&format!("{name}-"))
-            .and_then(|rest| rest.split_once("-updater-"));
-        let is_folder = folder.file_type().is_ok_and(|t| t.is_dir());
-        if let Some((version, _)) = version.filter(|_| is_folder) {
-            let setup = format!("{name}-{version}-installer.exe");
-            // Only the one file it has to hold. With anything else in it, the folder stays.
-            let _ = fs::remove_file(folder.path().join(setup));
-            let _ = fs::remove_dir(folder.path());
-        }
+/// Removes the installers that earlier updates left in `temp`. A build that can't update
+/// itself never left any.
+pub fn tidy<R: Runtime>(handle: &AppHandle<R>, data: &Path, temp: &Path) {
+    if is_possible(handle) {
+        // They only take up some space, and the next start tries again.
+        let _ = leftover::tidy(temp, data, &handle.package_info().name);
     }
-    Ok(())
 }
 
 #[cfg(test)]

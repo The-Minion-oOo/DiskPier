@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod clearing;
+mod leftover;
 mod limits;
 mod offers;
 mod results;
@@ -728,7 +729,8 @@ fn main() -> ExitCode {
             let handle = tauri.handle();
             let clearing = Clearing::new(&data);
             if !clearing.practice {
-                update::tidy(&tauri.package_info().name);
+                let (handle, data) = (handle.clone(), data.clone());
+                thread::spawn(move || update::tidy(&handle, &data, &env::temp_dir()));
             }
             tauri.manage(App::new(data, clearing, settings.clone()));
             if settings.tray {
