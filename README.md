@@ -113,10 +113,10 @@ no cost and nothing to send.
 
 <table>
   <tr>
-    <td align="center" valign="top" width="215"><h3>26 s</h3>to read 4.9 million files</td>
-    <td align="center" valign="top" width="215"><h3>100 MB</h3>of memory with the window open</td>
-    <td align="center" valign="top" width="215"><h3>4.5 MB</h3>of memory by the clock</td>
-    <td align="center" valign="top" width="215"><h3>2.7 MB</h3>installer</td>
+    <td align="center" valign="top" width="215"><h3>19 s</h3>to scan 5 million files</td>
+    <td align="center" valign="top" width="215"><h3>112 MB</h3>of memory with the window open</td>
+    <td align="center" valign="top" width="215"><h3>5.1 MB</h3>of memory by the clock</td>
+    <td align="center" valign="top" width="215"><h3>3.0 MB</h3>installer</td>
   </tr>
 </table>
 
@@ -158,8 +158,8 @@ details, and how to remove it again.
   scan the others.
 - Run on macOS or Linux.
 
-Good to know: Gradle, .NET and other build folders are only **Your call** or **Keep** for
-now. If a folder has the wrong label,
+Good to know: build folders of tools that DiskPier doesn't know are only **Your call** or
+**Keep**. If a folder has the wrong label,
 [tell me about it](https://github.com/The-Minion-oOo/DiskPier/issues/new?template=wrong_label.yml). That helps everyone who
 uses the same tool.
 
@@ -172,6 +172,7 @@ uses the same tool.
 | [Changelog](CHANGELOG.md) | [Performance](docs/PERFORMANCE.md) | [Roadmap](docs/ROADMAP.md) |
 | [Report a vulnerability](SECURITY.md) | [Validation](docs/VALIDATION.md) | [Third-party notices](THIRD_PARTY_NOTICES.md) |
 | | | [Logo and marketing pictures](docs/LOGO.md) |
+| | | [Releasing](docs/RELEASING.md) |
 
 Every picture shows the app's own pages with made-up projects. The notification is drawn.
 

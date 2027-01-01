@@ -6,21 +6,30 @@ I checked and what I haven't.
 ## Automated checks
 
 CI on Windows runs rustfmt, Clippy with warnings denied, the Rust tests, the tests for the Ask
-page, the documentation link check and the writing style check. It also looks for known
-vulnerabilities in the libraries. It runs on every push and pull
-request to `main`.
+page, the update messages and the release files, the documentation link check and the writing
+style check. It also checks the update settings and looks for known vulnerabilities in the
+libraries. It runs on every push and pull request to `main`.
 
 The Rust tests make small projects in a temporary folder and clear them. They cover:
 
 - the person's own files inside `target`, `node_modules` and `.next`, which have to stay;
+- whole Git projects, notes and pictures in 20 places across eight download caches;
+- a lock file that changes between the preview and the clearing;
+- old files that were moved into a package, and libraries copied beside a built program;
 - links that lead out of a folder, or are swapped in while files go back;
--  files with two names and read-only files;
+- files with two names, sparse files and read-only files;
 - folders that are open, being built, changed a moment ago or used by a running program;
 - a crash at each step, then putting the folder back or finishing;
+- a program that is ended while it clears, and a download cache of which only a part can go;
+- administrator rights, and Windows not saying which rights there are, with a stand-in for its
+  answer;
 - labels for each kind of folder, and what happens when one sign is missing;
-- limits, settings, saved scans and damaged files.
+- limits, settings, saved scans and damaged files;
+- saving when the drive is full, the last write fails, or another program has the file open;
+- updates from a small server on the same PC: changed, unsigned, too big, cut off and slow
+  answers, a window that closes or opens again, and a clearing that is still going on.
 
-CI doesn't open the window.
+The drive that is full is a stand-in that takes only so many bytes. CI doesn't open the window.
 
 ## Checks on my PC
 
@@ -38,14 +47,27 @@ I used the release build on Windows 11 with made-up projects and checked that:
 - the installer needs no administrator rights, and uninstalling keeps the scans unless you
   choose to delete them.
 
+I also killed the app while it cleared a made-up project of 30,000 files. The first time, nothing
+was deleted yet, and **Put back** returned every file. The second time it had begun to delete, and
+**Finish clearing** deleted the rest. The notes in the folder stayed both times.
+
 I tried the update check in a test build with its own key and a small server on my PC. The
 window offered a newer version and nothing else. DiskPier refused a changed download, one that
 was signed for another version and one from another address. It stopped a running scan before the
-installer started, and closing the window during the download installed nothing. With the setting
-off, it sent no request.
+installer started. Closing the window, **Cancel** and loading the page again all ended the
+download, and nothing was installed. An update that was ready during a clearing waited until I
+had closed its result. With the setting off, DiskPier sent no request.
+
+I also built an installer from a clean copy of the sources and signed it with a throwaway key
+that has a password. The release check accepted it. It refused the installer without a
+signature, with one changed bit, signed for another version and without `latest.json`.
 
 I also cleared build folders of my own projects once with an earlier build. The preview promised
 4,757 MB, and Windows reported 4,765 MB more free space.
+
+With the current rules, I looked at 120 build folders of my own projects and at my download
+caches without clearing anything. What stays are my notes, finished apps and packages that don't
+match the lock file. All 399 labels on my drive are the same as before I made the checks faster.
 
 I checked the labels for Gradle and Go in a read-only scan of my own projects and caches. In
 each Gradle `build` folder, `outputs` was on the list of what stays.
@@ -57,11 +79,12 @@ each Gradle `build` folder, `outputs` was on the list of what stays.
   made-up ones.
 - Clearing real Gradle and Go folders. Only made-up ones were cleared.
 - An update from a real release, because there is none yet. The test used a stand-in for the
-  installer.
-- A full drive, a ReFS drive and files that are only in OneDrive's cloud.
+  installer. GitHub's release workflow hasn't run either.
+- A drive that is really full, a ReFS drive and files that are only in OneDrive's cloud.
 - Clearing on a drive other than `C:`.
 - Narrator or another screen reader. I checked names, order and focus in the page itself.
-- Starting DiskPier as administrator. It should refuse to clear then.
+- Starting DiskPier as administrator. It should refuse to clear then. Only the tests with a
+  stand-in checked that.
 - Windows 10, and PCs other than mine.
 - Folders used by a program that runs as administrator. DiskPier can't see all of what such a
   program uses.

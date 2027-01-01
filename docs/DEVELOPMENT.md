@@ -6,7 +6,7 @@
 | Rust | Stable 1.98 or later with rustfmt and Clippy |
 | C++ build tools | Visual Studio Build Tools with Desktop development with C++ |
 | Tauri CLI | Version 2, for the installer |
-| Node.js | Version 22 or later for the Ask tests, docs checks and sample data |
+| Node.js | Version 22 or later for the page tests, release and docs checks, and sample data |
 
 See the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for
 Windows setup. Install the CLI with `cargo install tauri-cli --version "^2" --locked`.
@@ -19,9 +19,10 @@ known vulnerabilities in the libraries with `cargo deny check advisories`.
 
 ```powershell
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-node --test tools/tests/ask.test.js
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+node --test tools/tests/ask.test.js tools/tests/update.test.js tools/tests/release.test.mjs
+node tools/check-release.mjs
 node tools/check-docs.mjs
 node tools/check-style.mjs
 ```
@@ -35,7 +36,9 @@ node tools/build-release.mjs
 
 The second one runs `cargo tauri build` and keeps your folder names out of the program. It
 writes `target\release\diskpier.exe` and an installer in `target\release\bundle\nsis`.
-Neither is signed.
+Neither is signed. Without an update key in `tauri.conf.json`, the program says that it can't
+update itself and never asks GitHub. [Releasing](RELEASING.md) is about the key and about
+making a release.
 
 ## Try it with made-up data
 
@@ -77,6 +80,12 @@ node tools/build-icons.mjs
 Edge. They show the app's own page with the made-up scan. Add `logo`, `marketing` or
 another name from the script to draw only those. `social-preview.png` goes under
 **Settings > General > Social preview** in the GitHub repository.
+
+## Measure the preview
+
+`cargo bench -p diskpier-clean` makes projects with packages in a temporary folder and measures a
+preview of one alone, with 300 unrelated projects beside it, and alone again. Only the
+first two should be compared with each other.
 
 ## Command line tools
 

@@ -11,6 +11,8 @@ license terms and notices.
 | [tauri-build](https://crates.io/crates/tauri-build) | Apache-2.0 or MIT |
 | [tauri-plugin-opener](https://crates.io/crates/tauri-plugin-opener) | Apache-2.0 or MIT |
 | [tauri-plugin-single-instance](https://crates.io/crates/tauri-plugin-single-instance) | Apache-2.0 or MIT |
+| [tauri-plugin-updater](https://crates.io/crates/tauri-plugin-updater) | Apache-2.0 or MIT |
+| [reqwest](https://crates.io/crates/reqwest) | MIT or Apache-2.0 |
 | [serde](https://crates.io/crates/serde) | MIT or Apache-2.0 |
 | [serde_json](https://crates.io/crates/serde_json) | MIT or Apache-2.0 |
 | [miniz_oxide](https://crates.io/crates/miniz_oxide) | MIT, Zlib or Apache-2.0 |

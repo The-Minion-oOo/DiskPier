@@ -8,21 +8,33 @@ newer version of itself.
   also opens a few small marker files, such as `CACHEDIR.TAG`, `package.json`,
   lock files and parts of `.git`. It doesn't open your documents, pictures or
   conversations.
+- When you preview or clear a folder, DiskPier looks at the programs that are running, to see
+  if one of them uses it. It reads where each program is and how it was started. For tools
+  such as Node, Python and Java it also reads the folder they work in, which takes a look into
+  the memory of that one program. A start command can hold passwords, so all of this stays in
+  memory until the check is over. It is never saved, shown or sent. Only the name and place of
+  a program that is in the way appear in the window.
 - DiskPier saves its data in `%LOCALAPPDATA%\DiskPierData`: the last scan of
-  each drive, older scans to compare with, your settings and what you cleared
-  before. The scans hold folder names, so treat that folder as private.
+  each drive, older scans to compare with, your settings, and when you cleared how
+  much. The scans hold folder names, and the last one also holds the names of files of yours that
+  lie in a build folder, because those would stay. While a folder is being cleared, a note holds
+  its path. Treat that folder as private.
+- If your settings can't be read any more, DiskPier starts with new ones and keeps the old
+  file as `settings-damaged.json`.
 - The Ask page answers with fixed rules on your PC. No AI model is involved and
   your questions aren't saved.
 - Notifications go to Windows on this PC. They can hold the name of a project,
   and Windows may keep them in Notification Center or show them on the lock
   screen.
-- When you open the window, DiskPier asks GitHub for the number of the latest
-  release, at most once every 24 hours. It also asks when you choose **Check for
-  updates**. GitHub receives your IP address and DiskPier's version, and nothing
-  about your files. Turn off **Look for updates** in Settings to check only when
-  you ask.
-- DiskPier downloads an installer from GitHub only after you choose **Update**. It
-  runs it only if the signature fits the key built into DiskPier.
+- When you open the window, DiskPier downloads `latest.json` from the latest release on
+  GitHub, at most once every 24 hours. It also does when you choose **Check for
+  updates**. The request names DiskPier and its version, as in `DiskPier/0.1.0`, and GitHub sees
+  your IP address, as with any download. There is no number that stands for you or your PC,
+  and nothing about your files. Turn off **Look for updates** in Settings to check only when
+  you ask. A version that you built yourself never asks.
+- DiskPier downloads an installer from GitHub only after you choose **Update**, with the
+  same request. It runs it only if the signature fits the key built into DiskPier. The
+  installer lies in your temporary folder until DiskPier starts again.
 - **Open the project page** and **What's new** open GitHub in your browser.
   Nothing about you or your files is added to the address.
 - The window uses Microsoft's WebView2 Runtime, which keeps its own files in
