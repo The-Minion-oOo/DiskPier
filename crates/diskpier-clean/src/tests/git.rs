@@ -371,3 +371,28 @@ fn build_folders_in_a_project_inside_another() {
         }
     }
 }
+
+/// Git then lists nothing for the folder, which is no answer about it.
+#[test]
+fn a_project_with_its_files_elsewhere_says_nothing() {
+    // With this setting, the index has paths that start in `AppData` or `Codex`.
+    let set = |h: &Home, files: &str, file: &Path| {
+        let (me, files) = (h.0.join("me"), h.0.join("me").join(files));
+        git(&me, &["init", "-q"]);
+        git(&me, &["config", "core.worktree", files.to_str().unwrap()]);
+        let git_dir = format!("--git-dir={}", me.join(".git").display());
+        git(&files, &[&git_dir, "add", "-f", file.to_str().unwrap()]);
+        fs::write(file, vec![8u8; BIG]).unwrap();
+    };
+    at_once(&caches(), |(place, proof, goes)| {
+        let (h, top, file) = cache(place, proof, goes);
+        set(&h, place.split('\\').next().unwrap(), &file);
+        age(&top);
+        refused(h.look(&top));
+    });
+    // A build folder in a project of its own, inside that one.
+    let (h, modules) = Home::site();
+    set(&h, "Codex", &modules.join(r"left\index.js"));
+    age(&modules);
+    refused(h.look(&modules));
+}

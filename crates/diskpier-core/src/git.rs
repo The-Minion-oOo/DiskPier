@@ -66,6 +66,9 @@ fn git_with(root: &Path, args: &[String], text: Option<String>) -> Option<(i32, 
         "GIT_ICASE_PATHSPECS",
         "GIT_GLOB_PATHSPECS",
         "GIT_NOGLOB_PATHSPECS",
+        "GIT_REDIRECT_STDIN",
+        "GIT_REDIRECT_STDOUT",
+        "GIT_REDIRECT_STDERR",
     ] {
         command.env_remove(name);
     }
@@ -195,6 +198,12 @@ fn ignored(root: &Path, questions: &[Question]) -> Option<Vec<bool>> {
     })
 }
 
+/// A project can be set up to have its files somewhere else. Then its list has other paths in
+/// it, and finds nothing for those that DiskPier asks about.
+fn is_here(root: &Path) -> bool {
+    read(root, &["rev-parse", "--is-inside-work-tree"]).is_some_and(|o| o.trim_ascii() == b"true")
+}
+
 fn tracked(root: &Path, questions: &[Question]) -> Option<Vec<Vec<String>>> {
     let paths = questions
         .iter()
@@ -203,9 +212,10 @@ fn tracked(root: &Path, questions: &[Question]) -> Option<Vec<Vec<String>>> {
     let paths = paths.map(|p| format!(":(icase,literal){p}"));
     let args = ["ls-files", "-z", "--"].map(str::to_owned);
     let args: Vec<String> = args.into_iter().chain(paths).collect();
-    let (code, out) = git(root, &args)?;
+    let (list, is_here) = both(|| git(root, &args), || is_here(root));
+    let (code, out) = list?;
     let names = String::from_utf8_lossy(&out).to_lowercase();
-    if code != 0 {
+    if code != 0 || !is_here {
         return None;
     }
     let mut out = vec![Vec::new(); questions.len()];
