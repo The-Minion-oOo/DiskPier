@@ -99,10 +99,13 @@ ones before it are gone already. DiskPier then says **Only partly deleted** and 
 what went and what is still there.
 
 **How much space comes back:** the preview counts a file with several names only if all of its
-names go. After clearing, DiskPier counts what it deleted and asks Windows for the free
-space. The two can differ, because other programs use the drive meanwhile. If they differ by
-a lot, it says so. If deleted files have other names elsewhere, their space stays in use, and the
-result says that too.
+names go. While it clears, DiskPier counts each file when its last name goes, and not before. So a file
+that stays isn't counted, and neither is one that got another name after the preview. If deleted
+files have other names elsewhere, their space stays in use, and the result says that too. After a
+crash, it only counts files that have no name left anywhere on the drive.
+
+DiskPier also asks Windows for the free space. That can differ from what it counted, because other
+programs use the drive meanwhile. If they differ by a lot, it says so.
 
 Right before a clearing, DiskPier marks the last scan as out of date, until the new sizes are
 saved. If saving fails, it tells you. What was cleared is gone either way, and after a restart

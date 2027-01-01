@@ -17,7 +17,9 @@ The Rust tests make small projects in a temporary folder and clear them. They co
 - a lock file that changes between the preview and the clearing;
 - old files that were moved into a package, and libraries copied beside a built program;
 - links that lead out of a folder, or are swapped in while files go back;
-- files with two names, sparse files and read-only files;
+- sparse files and read-only files;
+- files with several names, in one folder, in two that are cleared together or outside of them, and
+  names that come, go or change at the last moment or after a crash;
 - folders that are open, being built, changed a moment ago or used by a running program;
 - a crash at each step, then putting the folder back or finishing;
 - files and folders that are added, changed or replaced after a crash, a second and third crash, and
@@ -40,8 +42,8 @@ The Rust tests make small projects in a temporary folder and clear them. They co
 - updates from a small server on the same PC: changed, unsigned, too big, cut off and slow
   answers, a page that is slower than the download, a click on an offer that was replaced, a window
   that closes or opens again, and a clearing that is still going on;
-- old installers next to copies, empty folders and others that only look like them, and one that
-  still runs.
+- old installers next to copies, empty folders and others that only look like them, one that still
+  runs, and notes that are damaged, unfinished, from an older version or can't be saved.
 
 The drive that is full is a stand-in that takes only so many bytes. CI doesn't open the window.
 
@@ -83,8 +85,8 @@ installer started. Closing the window, **Cancel** and loading the page again all
 download, and nothing was installed. An update that was ready during a clearing waited until I
 had closed its result. With the setting off, DiskPier sent no request. A click for an offer that
 another answer had replaced was refused. The next start removed the installer that DiskPier had
-noted. It left an exact copy of it, an empty folder and three more with similar names alone. The normal build has no key yet. It opened
-as usual, and Settings said that it can't update itself.
+noted. It left an exact copy of it, an empty folder and three more with similar names alone. The normal
+build has no key yet. It opened as usual, and Settings said that it can't update itself.
 
 I also built an installer from a clean copy of the sources and signed it with a throwaway key
 that has a password. The release check accepted it. It refused the installer without a

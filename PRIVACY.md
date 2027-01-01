@@ -42,7 +42,7 @@ newer version of itself.
 - DiskPier downloads an installer from GitHub only after you choose **Update**, with the
   same request. It runs it only if the signature fits the key built into DiskPier. The
   installer lies in your temporary folder until DiskPier starts again. Until then, DiskPier keeps
-  its version, size, time and checksum, and it removes only the installer that fits them.
+  its version, size, time, checksum and place, and it removes only that very file.
 - **Open the project page** and **What's new** open GitHub in your browser.
   Nothing about you or your files is added to the address.
 - The window uses Microsoft's WebView2 Runtime, which keeps its own files in

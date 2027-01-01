@@ -56,7 +56,12 @@ marker, and what stays. The list itself is saved before the first file goes.
 Each file is opened so that nobody can write to it or move it, compared with the list and deleted
 through the same handle. A folder is held open until it is empty. Finishing an interrupted
 clearing runs the same code with the saved list, so there is no other way to delete. A list
-with a wrong checksum counts as none, and so does one from an older version.
+with a wrong checksum counts as none, and so does one without the times of the last changes.
+
+`Gone` in `plan.rs` counts while this goes on: what the open file says about its names, its space and
+its number on the drive right before one name is deleted. The result, its sections and the history all
+come from there, and not from the preview. For a folder that was interrupted, the list has the number
+of each file, and DiskPier asks Windows which of them don't exist any more.
 
 For Windows, deleting one of several names changes the file. `list.rs` remembers what its own deleting
 did, until the next clearing starts, so the other names can go as well.
@@ -112,9 +117,9 @@ interrupted: the finished download waits for them.
 
 The installer stays in the temporary folder, because it runs after DiskPier ends. `leftover.rs` notes
 its version, size, checksum and time before, and right before it starts also which folder and file
-that is. The next start removes only those, and only if nothing else is in the folder. Should the note
-not say which ones, a folder has to fit and be the only one that does. Without an update key, it
-doesn't look.
+that is. The next start removes only those, and only if nothing else is in the folder. If the note
+doesn't say which ones, because something failed in between, the installer stays there for good.
+Without an update key, DiskPier doesn't look.
 
 Two things these checks can't do. DiskPier keeps the whole installer in memory until it has
 checked it, and then writes it to your temporary folder and starts it. A program that already runs as you
