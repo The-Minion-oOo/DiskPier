@@ -26,10 +26,14 @@ windows-sys = { version = "0.101", features = [
   "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_IO",
+  "Win32_System_Ioctl",
   "Win32_System_Kernel",
   "Win32_System_RemoteDesktop",
   "Win32_System_Threading",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_System_Memory"] }
 
 [[bench]]
 name = "preview"

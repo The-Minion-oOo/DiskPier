@@ -1,31 +1,42 @@
-//! Every file and folder that may be deleted, and the deleting itself.
+//! Every file and folder that a person agreed to, and the deleting itself.
 //!
-//! The list is on disk before the first file goes. So after a crash, DiskPier still knows
-//! what a person agreed to, and whatever isn't in it stays.
+//! The list is from the preview, and never from what is in the folder later. It's on disk
+//! before the first file goes. So even after a crash, DiskPier still knows what may go, and
+//! whatever isn't in the list, or isn't what it was, stays.
 
 use std::{
+    collections::{BTreeMap, HashSet},
+    ffi::OsString,
     fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io, iter,
     path::{Path, PathBuf},
+    sync::{PoisonError, RwLock},
     vec::IntoIter,
 };
 
-use diskpier_core::save::{patient, save};
-
-use crate::{
-    plan::CARGO_TAG,
-    win::{self, About, Listed},
+use diskpier_core::{
+    save::{patient, save},
+    verbatim,
 };
 
-const HEAD: &[u8] = b"diskpier list 1\n";
+use crate::win::{self, About};
+
+/// Cargo's own marker. It goes back if anything stays.
+pub const CARGO_TAG: &str = "CACHEDIR.TAG";
+
+/// The first version had no change times in it.
+const HEAD: &[u8] = b"diskpier list 2\n";
 
 #[derive(Debug, Default)]
 pub struct List {
-    /// For each one, a number for where it is, one for what it is, and the space it takes.
     /// Sorted once it's complete.
-    all: Vec<[u64; 3]>,
+    all: Vec<One>,
 }
+
+/// One of them: a number for where it is, one for what it is, one for its last change, and the
+/// space it takes.
+type One = [u64; 4];
 
 fn number(value: impl Hash) -> u64 {
     let mut out = DefaultHasher::new();
@@ -37,33 +48,141 @@ fn place(inside: &Path) -> u64 {
     number(inside.as_os_str())
 }
 
-/// The number Windows gave it, its dates and its size. A folder's date and size change with
-/// what is in it, and that is checked by itself.
-fn state(about: &About) -> u64 {
+/// Another file has another number here, and so has one that was saved the usual way.
+fn what(about: &About) -> u64 {
+    // Only what makes something a folder or a link. Programs change the other bits.
     let kind = (about.id, about.created, about.is_folder(), about.is_link());
-    match about.is_folder() {
+    // A folder changes with what is in it, and that is checked by itself.
+    match is_real_folder(about) {
         true => number(kind),
         false => number((kind, about.written, about.size)),
     }
 }
 
+/// This one is another number after any change at all. Programs can restore dates and size.
+fn change(about: &About) -> u64 {
+    match is_real_folder(about) {
+        true => 0,
+        false => number((about.id, about.changed, about.entry)),
+    }
+}
+
+fn is_real_folder(about: &About) -> bool {
+    about.is_folder() && !about.is_link()
+}
+
+/// For Windows, deleting one name of a file changes the file. So this leads from each change
+/// that DiskPier made like that to the one before. Only one clearing runs at a time.
+static OWN: RwLock<BTreeMap<u64, u64>> = RwLock::new(BTreeMap::new());
+
+/// Forgets the changes that DiskPier made.
+pub fn begin() {
+    OWN.write().unwrap_or_else(PoisonError::into_inner).clear();
+}
+
+/// Whether nobody but DiskPier changed it since the change `agreed`.
+fn is_unchanged(about: &About, agreed: u64) -> bool {
+    let own = OWN.read().unwrap_or_else(PoisonError::into_inner);
+    let all = iter::successors(Some(change(about)), |last| own.get(last).copied());
+    // A file has at most 1024 names, so this always ends.
+    all.take(1024).any(|c| c == agreed)
+}
+
+/// One name of `before` was just deleted. `near` is anything on the same drive.
+fn follow(before: &About, near: &File) {
+    // If somebody was faster, this leads nowhere, and the other names stay.
+    let now = win::look_by_id(near, before.id);
+    if let Some(now) = now.ok().filter(|now| what(now) == what(before)) {
+        let mut own = OWN.write().unwrap_or_else(PoisonError::into_inner);
+        own.insert(change(&now), change(before));
+    }
+}
+
+/// Stands for a whole list, in any order. It fits in a note on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Digest {
+    count: u64,
+    sum: u64,
+    /// Cargo's marker by itself, or zero. It can be back already.
+    marker: u64,
+}
+
+impl Digest {
+    pub fn text(&self) -> String {
+        format!("{}-{:016x}-{:016x}", self.count, self.sum, self.marker)
+    }
+    pub fn from_text(text: &str) -> Option<Self> {
+        let mut parts = text.split('-');
+        let count = parts.next()?.parse().ok()?;
+        let mut hex = || {
+            let part = parts.next().filter(|p| p.len() == 16)?;
+            u64::from_str_radix(part, 16).ok()
+        };
+        let (sum, marker) = (hex()?, hex()?);
+        (parts.next().is_none()).then_some(Self { count, sum, marker })
+    }
+    /// Whether `there` is what this was made from.
+    pub fn fits(&self, there: &Self) -> bool {
+        (self.count, self.sum) == (there.count, there.sum)
+            && (there.marker == 0 || there.marker == self.marker)
+    }
+}
+
 impl List {
     pub fn add(&mut self, inside: &Path, about: &About) {
-        self.all.push([place(inside), state(about), about.space]);
+        let one = [place(inside), what(about), change(about), about.space];
+        self.all.push(one);
+    }
+    /// It's only complete after [`List::finish`].
+    pub fn join(&mut self, other: &mut Self) {
+        self.all.append(&mut other.all);
     }
     pub fn finish(&mut self) {
         self.all.sort_unstable();
     }
-    fn find(&self, inside: &Path) -> Option<&[u64; 3]> {
-        let at = self.all.binary_search_by_key(&place(inside), |one| one[0]);
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+    pub fn digest(&self) -> Digest {
+        let (mut out, marker) = (Digest::default(), place(Path::new(CARGO_TAG)));
+        for [place, what, change, _] in &self.all {
+            let state = number((place, what, change));
+            if *place == marker {
+                out.marker = state;
+            } else {
+                out.count += 1;
+                out.sum = out.sum.wrapping_add(state);
+            }
+        }
+        out
+    }
+    fn find(&self, place: u64) -> Option<&One> {
+        let at = self.all.binary_search_by_key(&place, |one| one[0]);
         at.ok().map(|at| &self.all[at])
     }
-    fn has(&self, inside: &Path, about: &About) -> bool {
-        self.find(inside).is_some_and(|one| one[1] == state(about))
+    /// Whether nothing is in it that isn't in `seen` too. If so, it gets the changes from
+    /// there, because those are the ones that a person agreed to.
+    pub fn agree_with(&mut self, seen: &Self) -> bool {
+        self.all.iter_mut().all(|one| {
+            let same = seen.find(one[0]).filter(|old| old[1] == one[1]);
+            same.map(|old| one[2] = old[2]).is_some()
+        })
+    }
+    /// Takes out everything that isn't there any more. Returns whether that was anything, and
+    /// what of `there` was never in the list.
+    pub fn keep_only(&mut self, there: Vec<PathBuf>) -> (bool, Vec<PathBuf>) {
+        let (known, others): (Vec<_>, Vec<_>) =
+            (there.into_iter()).partition(|inside| self.find(place(inside)).is_some());
+        let fewer = known.len() < self.all.len();
+        if fewer {
+            let known: HashSet<u64> = known.iter().map(|inside| place(inside)).collect();
+            self.all.retain(|one| known.contains(&one[0]));
+        }
+        (fewer, others)
     }
     /// The space of what was agreed to there, even if it's something else now.
     pub fn space(&self, inside: &Path) -> u64 {
-        self.find(inside).map_or(0, |one| one[2])
+        self.find(place(inside)).map_or(0, |one| one[3])
     }
 
     /// Returns once all of it is on the drive.
@@ -82,7 +201,7 @@ impl List {
         let raw = fs::read(file).ok()?;
         let (numbers, rest) = raw.strip_prefix(HEAD)?.as_chunks::<8>();
         let (sum, numbers) = numbers.split_last().filter(|_| rest.is_empty())?;
-        let (all, rest) = numbers.as_chunks::<3>();
+        let (all, rest) = numbers.as_chunks::<4>();
         let all: Vec<_> = (all.iter())
             .map(|one| one.map(u64::from_le_bytes))
             .collect();
@@ -95,17 +214,20 @@ impl List {
 struct Open {
     folder: File,
     inside: PathBuf,
-    next: IntoIter<Listed>,
+    /// Names, and whether each is a folder and not a link to one.
+    next: IntoIter<(OsString, bool)>,
     /// Something in it stays, so it stays too.
     stays: bool,
 }
 
 impl Open {
     fn new(held: &Path, inside: PathBuf, folder: File) -> io::Result<Self> {
-        let mut next = win::list(&held.join(&inside))?;
+        let next = fs::read_dir(verbatim(&held.join(&inside)))?;
+        let next = next.map(|e| e.and_then(|e| Ok((e.file_name(), e.file_type()?.is_dir()))));
+        let mut next = next.collect::<io::Result<Vec<_>>>()?;
         if inside == Path::new("") {
             // The last one, because it goes back if anything else does.
-            next.sort_by_key(|e| e.name == CARGO_TAG);
+            next.sort_by_key(|(name, _)| name == CARGO_TAG);
         }
         Ok(Self {
             next: next.into_iter(),
@@ -128,7 +250,7 @@ pub fn delete(
     let mut others = Vec::new();
     let mut open = vec![Open::new(held, PathBuf::new(), top)?];
     while let Some(now) = open.last_mut() {
-        let Some(e) = now.next.next() else {
+        let Some((name, is_folder)) = now.next.next() else {
             let empty = !now.stays && win::delete_folder(&now.folder)?;
             open.pop();
             if let Some(above) = open.last_mut().filter(|_| !empty) {
@@ -136,29 +258,41 @@ pub fn delete(
             }
             continue;
         };
-        let inside = now.inside.join(&e.name);
+        let inside = now.inside.join(name);
+        let Some([_, agreed, last, _]) = list.find(place(&inside)) else {
+            others.push(inside);
+            now.stays = true;
+            continue;
+        };
         if inside == Path::new(CARGO_TAG) && !others.is_empty() {
             now.stays = true;
             continue;
         }
-        if !list.has(&inside, &e.about) {
-            others.push(inside);
-            now.stays = true;
-            continue;
-        }
         each()?;
-        let file = match patient(|| win::open_to_delete(&held.join(&inside))) {
+        let path = held.join(&inside);
+        let file = match patient(|| match is_folder {
+            true => win::open_to_delete(&path),
+            false => win::open_file_to_delete(&path),
+        }) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             file => file?,
         };
-        // What is open now is what goes, whatever gets this name meanwhile.
-        if !win::about(&file)?.is_still(&e.about) {
+        // Until it's closed, nobody can write to it. What is open now is what goes, whatever
+        // gets this name meanwhile.
+        let about = win::about(&file)?;
+        // Another name keeps what somebody wrote to it, so only the last one has to wait.
+        let is_it = what(&about) == *agreed && (about.names > 1 || is_unchanged(&about, *last));
+        if !is_it {
             others.push(inside);
             now.stays = true;
-        } else if e.is_real_folder() {
+        } else if is_folder {
             open.push(Open::new(held, inside, file)?);
         } else {
             patient(|| win::delete(&file))?;
+            drop(file);
+            if about.names > 1 && is_unchanged(&about, *last) {
+                follow(&about, &now.folder);
+            }
         }
     }
     Ok(others)

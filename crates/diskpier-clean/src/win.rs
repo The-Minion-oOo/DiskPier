@@ -3,13 +3,13 @@
 use std::{
     env,
     ffi::OsString,
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{self, File, OpenOptions},
     io,
     mem::size_of,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle},
     },
     path::{Path, PathBuf},
     thread,
@@ -18,8 +18,9 @@ use std::{
 
 use diskpier_core::{save::patient, verbatim};
 use windows_sys::Wdk::{
-    Foundation::OBJECT_ATTRIBUTES,
-    Storage::FileSystem::{FILE_STAT_INFORMATION, FileStatInformation, NtQueryInformationByName},
+    Storage::FileSystem::{
+        FILE_STAT_INFORMATION, FileStatInformation, NtFlushBuffersFileEx, NtQueryInformationFile,
+    },
     System::Threading::{
         NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
         ProcessWow64Information,
@@ -28,20 +29,21 @@ use windows_sys::Wdk::{
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_DIR_NOT_EMPTY, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
-        ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
-        OBJ_CASE_INSENSITIVE, UNICODE_STRING,
+        ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
+        RtlNtStatusToDosError, UNICODE_STRING,
     },
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_DISPOSITION_FLAG_DELETE,
-        FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-        FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
-        FileDispositionInfoEx, FileIdInfo, GetCompressedFileSizeW, GetFileInformationByHandle,
-        GetFileInformationByHandleEx, MOVEFILE_WRITE_THROUGH, MoveFileExW, SYNCHRONIZE,
-        SetFileInformationByHandle,
+        DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_COMPRESSION_INFO,
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_DESCRIPTOR,
+        FILE_ID_DESCRIPTOR_0, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileCompressionInfo,
+        FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileIdType,
+        GetFileInformationByHandleEx, MOVEFILE_WRITE_THROUGH, MoveFileExW, OpenFileById,
+        SYNCHRONIZE, SetFileInformationByHandle,
     },
     System::{
         Diagnostics::Debug::ReadProcessMemory,
@@ -49,7 +51,8 @@ use windows_sys::Win32::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
             TH32CS_SNAPPROCESS,
         },
-        IO::IO_STATUS_BLOCK,
+        IO::{DeviceIoControl, IO_STATUS_BLOCK},
+        Ioctl::{FSCTL_READ_FILE_USN_DATA, USN_RECORD_V2},
         RemoteDesktop::ProcessIdToSessionId,
         Threading::{
             GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION,
@@ -59,6 +62,9 @@ use windows_sys::Win32::{
 };
 
 use crate::busy;
+
+/// From `ntifs.h`. It doesn't wait for the drive.
+const FLUSH_FLAGS_NO_SYNC: u32 = 2;
 
 /// Tells one folder from every other, even after it is renamed or replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,19 +143,25 @@ pub fn hold(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// What tells one file from another with the same name.
+/// What tells whether something is still what a person agreed to.
 #[derive(Debug, Clone, Copy)]
 pub struct About {
-    /// Zero if it isn't known.
-    pub id: u64,
+    /// Its number on the drive. All names of one file share it.
+    pub id: i64,
     pub created: i64,
     pub written: i64,
+    /// When anything about it last changed. Programs that restore the other dates leave this
+    /// one alone.
+    pub changed: i64,
+    /// Where its last change is in the drive's own journal. No program can set that. Zero if
+    /// there is none about it.
+    pub entry: i64,
     pub size: u64,
-    /// What it takes on the drive. Zero if it isn't known.
+    /// What it takes up on the drive. Small, compressed and sparse files take less than
+    /// their size.
     pub space: u64,
     attributes: u32,
-    /// How many names it has. Zero if it isn't known.
-    names: u32,
+    pub names: u32,
 }
 
 impl About {
@@ -159,105 +171,168 @@ impl About {
     pub fn is_link(&self) -> bool {
         self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
-    /// Whether an open file is the one that was listed. A list can be behind for a file that
-    /// was written to under another name, and that name keeps what was written.
-    pub fn is_still(&self, listed: &Self) -> bool {
-        let same = (self.id, self.is_folder(), self.is_link())
-            == (listed.id, listed.is_folder(), listed.is_link());
-        let as_it_was = (self.created, self.written, self.size)
-            == (listed.created, listed.written, listed.size);
-        same && (as_it_was || self.is_folder() || self.names > 1)
-    }
 }
 
-impl From<&Metadata> for About {
-    fn from(meta: &Metadata) -> Self {
-        Self {
-            id: 0,
-            created: meta.creation_time() as i64,
-            written: meta.last_write_time() as i64,
-            size: meta.len(),
-            space: 0,
-            attributes: meta.file_attributes(),
-            names: 0,
-        }
-    }
+/// Looks at a file, a folder or a link itself.
+pub fn look(path: &Path) -> io::Result<About> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(verbatim(path))?;
+    about(&file)
 }
 
-/// One name in a folder.
-pub struct Listed {
-    pub name: OsString,
-    pub about: About,
-    /// A link, or a junction, and not only a file that is kept in an unusual way.
-    leads_away: bool,
-}
-
-impl Listed {
-    pub fn is_real_folder(&self) -> bool {
-        self.about.is_folder() && !self.leads_away
-    }
-}
-
-/// Everything right inside a folder.
-pub fn list(folder: &Path) -> io::Result<Vec<Listed>> {
-    /// Set in the tag of links and junctions.
-    const LEADS_AWAY: u32 = 0x2000_0000;
-    let wide: Vec<u16> = (verbatim(folder).as_os_str().encode_wide())
-        .chain([0])
-        .collect();
-    let (mut out, mut buffer) = (Vec::new(), vec![0u64; 8 * 1024]);
-    let add = &mut |e: diskpier_core::Entry| {
-        let about = About {
-            id: e.id,
-            created: e.created,
-            written: e.written,
-            size: e.size,
-            space: e.allocated,
-            attributes: e.attributes,
-            names: 0,
-        };
-        out.push(Listed {
-            name: OsString::from_wide(e.name),
-            leads_away: about.is_link() && e.reparse_tag & LEADS_AWAY != 0,
-            about,
-        });
+/// Looks at what has this number on the drive that `near` is on, whatever its name is.
+pub fn look_by_id(near: &File, id: i64) -> io::Result<About> {
+    let id = FILE_ID_DESCRIPTOR {
+        dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
+        Type: FileIdType,
+        Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: id },
     };
-    diskpier_core::list(&wide, &mut buffer, add)
-        .map_err(|code| io::Error::from_raw_os_error(code as i32))?;
-    Ok(out)
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    // SAFETY: `near` is open and the descriptor lives for the whole call. The handle is
+    // checked before anything owns it.
+    let file = unsafe {
+        let file = OpenFileById(
+            near.as_raw_handle(),
+            &id,
+            FILE_READ_ATTRIBUTES,
+            share,
+            std::ptr::null(),
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        );
+        if file == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        File::from_raw_handle(file)
+    };
+    about(&file)
 }
 
 /// Opens a file, a folder or a link itself. Until it's closed, nobody can write to the file
 /// or move it away. Fails if somebody is writing to it.
 pub fn open_to_delete(path: &Path) -> io::Result<File> {
+    open_to(DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, path)
+}
+
+fn open_to(access: u32, path: &Path) -> io::Result<File> {
     OpenOptions::new()
-        .access_mode(DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        .access_mode(access)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(verbatim(path))
 }
 
-pub fn about(file: &File) -> io::Result<About> {
-    // SAFETY: the struct is plain numbers, so all zeroes is valid, and the handle is open.
-    let (ok, info) = unsafe {
-        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-        let ok = GetFileInformationByHandle(file.as_raw_handle(), &mut info);
-        (ok, info)
+/// The same for a file that may go. What a program wrote to it through memory leaves no trace
+/// until Windows is told to write it out, and then only in the journal.
+pub fn open_file_to_delete(path: &Path) -> io::Result<File> {
+    let access = DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE | FILE_APPEND_DATA;
+    let file = match open_to(access, path) {
+        // A read-only file has nothing waiting.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return open_to_delete(path),
+        file => file?,
     };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
+    // SAFETY: the struct is plain numbers, so all zeroes is valid. Without parameters, the
+    // pointer to them can be null. The handle is open for the whole call.
+    worked(unsafe {
+        let mut done: IO_STATUS_BLOCK = std::mem::zeroed();
+        NtFlushBuffersFileEx(
+            file.as_raw_handle(),
+            FLUSH_FLAGS_NO_SYNC,
+            std::ptr::null(),
+            0,
+            &mut done,
+        )
+    })?;
+    Ok(file)
+}
+
+fn worked(status: NTSTATUS) -> io::Result<()> {
+    match status {
+        0.. => Ok(()),
+        // SAFETY: it only translates a number.
+        _ => Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        )),
     }
-    let long = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
-    let time = |t: FILETIME| long(t.dwHighDateTime, t.dwLowDateTime) as i64;
+}
+
+/// Fails on a drive that can't tell whether a file was changed.
+pub fn about(file: &File) -> io::Result<About> {
+    let mut info = FILE_STAT_INFORMATION::default();
+    // SAFETY: the structs are plain numbers, so all zeroes is valid. The handle is open for
+    // the whole call, and the size is that of the struct.
+    worked(unsafe {
+        let mut done: IO_STATUS_BLOCK = std::mem::zeroed();
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut done,
+            (&raw mut info).cast(),
+            size_of::<FILE_STAT_INFORMATION>() as u32,
+            FileStatInformation,
+        )
+    })?;
+    if info.FileId == 0 || info.ChangeTime == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows can't tell whether files on this drive were changed",
+        ));
+    }
+    let uneven = FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE;
+    let space = match info.FileAttributes & uneven {
+        0 => info.AllocationSize,
+        _ => compressed(file).unwrap_or(info.AllocationSize),
+    };
     Ok(About {
-        id: long(info.nFileIndexHigh, info.nFileIndexLow),
-        created: time(info.ftCreationTime),
-        written: time(info.ftLastWriteTime),
-        size: long(info.nFileSizeHigh, info.nFileSizeLow),
-        space: 0,
-        attributes: info.dwFileAttributes,
-        names: info.nNumberOfLinks,
+        id: info.FileId,
+        created: info.CreationTime,
+        written: info.LastWriteTime,
+        changed: info.ChangeTime,
+        entry: journal_entry(file),
+        size: info.EndOfFile as u64,
+        space: space as u64,
+        attributes: info.FileAttributes,
+        names: info.NumberOfLinks,
     })
+}
+
+fn compressed(file: &File) -> Option<i64> {
+    let mut info = FILE_COMPRESSION_INFO::default();
+    // SAFETY: the handle is open for the whole call, and the size is that of the struct.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileCompressionInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_COMPRESSION_INFO>() as u32,
+        )
+    };
+    (ok != 0).then_some(info.CompressedFileSize)
+}
+
+fn journal_entry(file: &File) -> i64 {
+    // Room for the record and the longest name, aligned for both.
+    let mut record = [0u64; 80];
+    let mut length = 0;
+    // SAFETY: the handle is open for the whole call, and the size is that of `record`.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_READ_FILE_USN_DATA,
+            std::ptr::null(),
+            0,
+            record.as_mut_ptr().cast(),
+            size_of_val(&record) as u32,
+            &mut length,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 || (length as usize) < size_of::<USN_RECORD_V2>() {
+        return 0;
+    }
+    // SAFETY: Windows wrote a whole record there, and `record` is aligned for it. Every
+    // version but this one has to be asked for.
+    unsafe { (*record.as_ptr().cast::<USN_RECORD_V2>()).Usn }
 }
 
 /// Deletes exactly what is open. Its name is free at once, and a folder has to be empty.
@@ -623,111 +698,4 @@ fn peek(process: &Handle, at: usize, out: &mut [u8]) -> Option<()> {
         )
     };
     (ok != 0 && done == out.len()).then_some(())
-}
-
-/// What Windows knows about one file.
-#[derive(Debug, Clone, Copy)]
-pub struct Stat {
-    /// Its number on the drive. All names of one file share it.
-    pub id: i64,
-    pub names: u32,
-    /// What it takes up on the drive. Small, compressed and sparse files take less than
-    /// their size.
-    pub space: u64,
-    pub size: u64,
-}
-
-/// Looks at one file. A link is never followed.
-pub fn stat(path: &Path) -> io::Result<Stat> {
-    let mut wide: Vec<u16> = verbatim(path)
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect();
-    // Inside Windows, `\\?\` is written `\??\`.
-    if wide.starts_with(&[92, 92, 63, 92]) {
-        wide[1] = 63;
-    }
-    let bytes = ((wide.len() - 1) * 2).min(usize::from(u16::MAX) - 1) as u16;
-    let name = UNICODE_STRING {
-        Length: bytes,
-        MaximumLength: bytes,
-        Buffer: wide.as_mut_ptr(),
-    };
-    // SAFETY: the structs are plain numbers and pointers, so all zeroes is valid. What
-    // they point at lives until the end of the function, and the size matches.
-    let (status, info) = unsafe {
-        let mut about: OBJECT_ATTRIBUTES = std::mem::zeroed();
-        about.Length = size_of::<OBJECT_ATTRIBUTES>() as u32;
-        about.ObjectName = &name;
-        about.Attributes = OBJ_CASE_INSENSITIVE;
-        let mut done: IO_STATUS_BLOCK = std::mem::zeroed();
-        let mut info = FILE_STAT_INFORMATION::default();
-        let size = size_of::<FILE_STAT_INFORMATION>() as u32;
-        let status = NtQueryInformationByName(
-            &about,
-            &mut done,
-            (&raw mut info).cast(),
-            size,
-            FileStatInformation,
-        );
-        (status, info)
-    };
-    let mut out = match status {
-        0.. => Stat {
-            id: info.FileId,
-            names: info.NumberOfLinks,
-            space: info.AllocationSize as u64,
-            size: info.EndOfFile as u64,
-        },
-        // Not every kind of drive can do that without opening the file.
-        _ => stat_open(path)?,
-    };
-    let attributes = match status {
-        0.. => info.FileAttributes,
-        _ => fs::symlink_metadata(verbatim(path))?.file_attributes(),
-    };
-    if attributes & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE) != 0 {
-        let wide: Vec<u16> = verbatim(path)
-            .as_os_str()
-            .encode_wide()
-            .chain([0])
-            .collect();
-        let mut high = 0;
-        // SAFETY: the path ends with a zero and outlives the call.
-        let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
-        // The highest number possible is also what an error looks like, and then the
-        // space from above is good enough.
-        if low != u32::MAX {
-            out.space = u64::from(high) << 32 | u64::from(low);
-        }
-    }
-    Ok(out)
-}
-
-fn stat_open(path: &Path) -> io::Result<Stat> {
-    let file: File = OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(verbatim(path))?;
-    // SAFETY: the struct is plain numbers, so all zeroes is valid, and the handle is open.
-    let (ok, info) = unsafe {
-        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-        (
-            GetFileInformationByHandle(file.as_raw_handle(), &mut info),
-            info,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let join = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
-    let size = join(info.nFileSizeHigh, info.nFileSizeLow);
-    Ok(Stat {
-        id: join(info.nFileIndexHigh, info.nFileIndexLow).cast_signed(),
-        names: info.nNumberOfLinks,
-        // Drives hand out space in blocks, nearly always of this size.
-        space: size.next_multiple_of(4096),
-        size,
-    })
 }

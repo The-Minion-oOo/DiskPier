@@ -23,7 +23,7 @@ mod tests;
 mod win;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     fs::{self, File, TryLockError},
     io,
@@ -40,10 +40,10 @@ use diskpier_core::{
     save::{is_brief, patient, save},
     space, verbatim,
 };
-use list::List;
+use list::{CARGO_TAG, Digest, List};
 pub use log::Entry;
 use log::Line;
-use plan::{CARGO_TAG, Digest, Plan, Space};
+use plan::{Plan, Space};
 use win::{Identity, Program, hold, identity, identity_of, move_new, open_to_delete};
 pub use win::{Rights, rights};
 
@@ -234,7 +234,7 @@ impl<'a> Session<'a> {
         let (found, beside) = inside::parts(kind, path)?;
         item.kept.retain(|k| beside.contains(&k.path));
         let drive = before.drive();
-        let (parts, spaces) = plan::while_reading(drive, |asking| {
+        let (parts, contents) = plan::while_reading(drive, |asking| {
             let mut parts = Vec::new();
             for part in found {
                 let around = match kind {
@@ -247,23 +247,21 @@ impl<'a> Session<'a> {
                 if busy::downloading(&part.path)? {
                     return Err(Skip::Busy(Busy::Building));
                 }
-                let number = asking.next_part();
+                asking.next_part(&part.path);
                 let (part, kept) = self.plan(part, kind, project, asking)?;
                 item.kept.extend(kept);
-                if !part.plan.is_empty() {
-                    parts.push((number, part));
-                }
+                parts.push(part);
             }
             Ok(parts)
         });
-        let (parts, mut spaces) = (parts?, spaces?);
+        let (mut parts, contents): (Vec<Part>, _) = (parts?, contents?);
         let mut space = Space::default();
-        let with_space = |(number, mut part): (usize, Part)| {
-            part.space = spaces.remove(&number).unwrap_or_default();
-            space.join(&part.space);
-            part
-        };
-        let parts: Vec<Part> = parts.into_iter().map(with_space).collect();
+        // There are fewer of these if nothing goes in the last parts.
+        for (part, (goes, holds)) in parts.iter_mut().zip(contents) {
+            space.join(&holds);
+            (part.plan.goes, part.space) = (goes, holds);
+        }
+        parts.retain(|p| !p.plan.goes.is_empty());
         if parts.is_empty() {
             return Err(Skip::NotRebuildable(vec!["Everything in it stays.".into()]));
         }
@@ -293,7 +291,7 @@ impl<'a> Session<'a> {
     ) -> Result<(Part, Vec<Kept>), Skip> {
         let (now, top) = (SystemTime::now(), part.path.clone());
         let identity = identity(&top)?;
-        let (mut plan, mut busy) = (Plan::default(), None);
+        let mut busy = None;
         // What stays, by the folder it is in, until the whole list is known.
         let mut left: Vec<(PathBuf, u64)> = Vec::new();
         let stays = part.look(project, true, &mut |e| {
@@ -308,10 +306,7 @@ impl<'a> Session<'a> {
             if !e.goes {
                 left.push((inside.to_owned(), if e.folder { 0 } else { e.meta.len() }));
             } else if inside != Path::new("") {
-                plan.add(inside, e.meta);
-            }
-            if e.goes && !e.folder && !e.link {
-                asking.about(e.path);
+                asking.about(inside.to_owned());
             }
             Ok(())
         });
@@ -329,12 +324,14 @@ impl<'a> Session<'a> {
             let above = above.ok_or_else(|| io::Error::other("something has no owner"))?;
             *kept.entry(above.to_owned()).or_default() += bytes;
         }
-        plan.finish(kept.keys().cloned().collect());
         let part = Part {
             path: top.clone(),
             kind,
             identity,
-            plan,
+            plan: Plan {
+                goes: List::default(),
+                stays: kept.keys().cloned().collect(),
+            },
             space: Space::default(),
         };
         let kept = kept.into_iter().map(|(inside, bytes)| Kept {
@@ -413,7 +410,8 @@ pub struct Unfinished {
     pub deleting: bool,
     /// The person's own things, relative to `path`.
     mine: Vec<PathBuf>,
-    /// Everything that may be deleted. Notes from before 0.1.0 don't have it.
+    /// Everything that may be deleted. Notes from before 0.1.0 don't have it, or one that says
+    /// too little.
     digest: Option<Digest>,
     /// What the history will say. Notes from before 0.1.0 don't have it either.
     line: Option<Line>,
@@ -535,8 +533,10 @@ impl Store {
         Ok(())
     }
 
-    /// What is cleared from now on is one entry in the history.
+    /// What is cleared from now on is one entry in the history. All previews for it have to be
+    /// there already.
     pub fn begin(&mut self) {
+        list::begin();
         self.run = (seconds().max(self.run.0 + 1), 0);
     }
 
@@ -559,18 +559,18 @@ impl Store {
         if !self.may_touch(path) {
             return Err(Skip::NotPractice);
         }
-        let now = session.check(path, None)?;
+        let mut now = session.check(path, None)?;
         if now.identity != seen.identity {
             return Err(Skip::Moved);
         }
         // Less may go than before, but never more.
-        for part in &now.parts {
+        for part in &mut now.parts {
             let before = seen.parts.iter().find(|p| p.path == part.path);
             let before = before.ok_or(Skip::Changed)?;
             if before.identity != part.identity {
                 return Err(Skip::Moved);
             }
-            if !part.plan.is_within(&before.plan) {
+            if !part.plan.goes.agree_with(&before.plan.goes) {
                 return Err(Skip::Changed);
             }
         }
@@ -656,10 +656,17 @@ impl Store {
             deleting: false,
             // On disk before anything moves, so none is forgotten after a crash.
             mine: part.plan.stays.clone(),
-            digest: Some(part.plan.digest),
+            digest: Some(part.plan.goes.digest()),
             listed: false,
         };
         self.write(&job)?;
+        if win::look(&self.note(&job.id))?.entry == 0 {
+            self.forget(&job.id)?;
+            return Err(Skip::Failed(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Windows keeps no journal of this drive, so DiskPier can't tell whether your files were changed",
+            )));
+        }
         at(Step::Noted)?;
 
         let held = self.holding(&job.id);
@@ -702,6 +709,7 @@ impl Store {
         if identity(&held)? != job.identity {
             return Err(other());
         }
+        let mut changed = false;
         let list = if job.deleting {
             List::read(&self.list(&job.id)).ok_or_else(|| {
                 io::Error::other(
@@ -709,25 +717,39 @@ impl Store {
                 )
             })?
         } else {
-            // Nothing can add to the folder any more, so this finds everything that was
-            // saved since the last check.
-            let plan = agreed.as_ref().map(|(part, _)| &part.plan);
-            let (others, digest, list) = plan::compare(&held, plan, &job.mine)?;
-            let changed = job.digest != Some(digest);
-            if changed && plan.is_none() {
-                return Err(io::Error::other(
-                    "it holds something that wasn't there when you agreed, so it can only be put back",
-                ));
-            }
-            if changed || !others.is_empty() {
-                job.mine.extend(others);
-                job.digest = Some(digest);
-                // On disk before the first move, for the same reason.
-                self.write(job)?;
-            }
+            let list = match &mut agreed {
+                // Nobody gets to the folder by its old name any more, so this finds
+                // everything that was added since the last check.
+                Some((part, _)) => {
+                    let mut list = std::mem::take(&mut part.plan.goes);
+                    let mut there = Vec::new();
+                    plan::walk(&held, &job.mine, &mut |inside| there.push(inside))?;
+                    let (fewer, mut others) = list.keep_only(there);
+                    // With a folder, everything in it goes back.
+                    let new: HashSet<PathBuf> = others.iter().cloned().collect();
+                    others.retain(|o| !o.ancestors().skip(1).any(|above| new.contains(above)));
+                    if fewer || !others.is_empty() {
+                        job.mine.extend(others);
+                        job.digest = Some(list.digest());
+                        // On disk before the first move, for the same reason.
+                        self.write(job)?;
+                    }
+                    changed = fewer;
+                    list
+                }
+                None => {
+                    let (list, _) = plan::contents(job.identity.drive(), &held, &job.mine)?;
+                    if !job.digest.is_some_and(|d| d.fits(&list.digest())) {
+                        return Err(io::Error::other(
+                            "it holds something that wasn't there when you agreed, so it can only be put back",
+                        ));
+                    }
+                    list
+                }
+            };
             give_back_mine(job, &held, at)?;
             if let Some((part, gone)) = agreed.as_mut().filter(|_| changed) {
-                part.space = plan::count(job.identity.drive(), &held)?;
+                (_, part.space) = plan::contents(job.identity.drive(), &held, &[])?;
                 if let Some(line) = &mut job.line {
                     line.bytes = part.space.after(gone);
                 }
@@ -905,9 +927,13 @@ fn read_note(id: &str, text: &str) -> Option<Unfinished> {
     // The first version said nothing about what may go, or how much that is.
     let (digest, line, [stage, kind, identity, path], mine) = match &lines[..] {
         ["diskpier 3", a, b, c, d, digest, line, mine @ ..] => {
-            let digest = Digest::from_text(digest)?;
+            // The first kind had two numbers and knew only names, dates and sizes.
+            let digest = match digest.matches('-').count() {
+                1 => None,
+                _ => Some(Digest::from_text(digest)?),
+            };
             let line = serde_json::from_str(line).ok()?;
-            (Some(digest), line, [a, b, c, d], mine)
+            (digest, line, [a, b, c, d], mine)
         }
         ["diskpier 2", a, b, c, d, mine @ ..] => (None, None, [a, b, c, d], mine),
         _ => return None,

@@ -18,6 +18,7 @@ use diskpier_core::{Places, verbatim};
 
 use super::*;
 
+mod changed;
 mod git;
 mod recovery;
 mod safety;
