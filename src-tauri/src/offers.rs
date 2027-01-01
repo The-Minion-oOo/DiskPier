@@ -229,15 +229,11 @@ impl<T: Clone> Check<'_, T> {
         }
         s.answered = self.number;
         s.revision += 1;
-        s.offer = found.map(|(version, what)| {
-            // The same version is the same offer, so a click on it still counts.
-            let same = s.offer.as_ref().filter(|o| o.version == version);
-            let id = same.map(|o| o.id).unwrap_or_else(|| {
-                s.offers += 1;
-                s.offers
-            });
-            Offer { id, version, what }
-        });
+        // Always a new number, even for the same version. Its file or its signature may be
+        // another one, and nobody has agreed to those yet.
+        s.offers += 1;
+        let id = s.offers;
+        s.offer = found.map(|(version, what)| Offer { id, version, what });
         true
     }
 }
@@ -387,6 +383,41 @@ mod tests {
         drop(job);
         assert_eq!(offered(&o).as_deref(), Some("0.3.0"));
         assert!(o.begin(1, id).is_err());
+    }
+
+    /// A click counts only for the very answer that the page showed.
+    #[test]
+    fn an_approval_is_for_one_answer_only() {
+        let o = offers();
+        let answer = |what| {
+            assert!(o.ask(true).unwrap().answer(Some(("0.2.0".into(), what))));
+            o.view().offer.unwrap().id
+        };
+        let first = answer("one signature");
+        // The same version with something else to download, and then exactly the same again.
+        for what in ["another signature", "another address", "another address"] {
+            let before = o.view();
+            let id = answer(what);
+            assert!(o.view().revision > before.revision, "the page isn't told");
+            for stale in [first, before.offer.unwrap().id] {
+                assert!(o.begin(1, stale).is_err(), "{what}");
+                o.later(stale);
+            }
+            assert_eq!(o.begin(1, id).unwrap().what, what);
+        }
+        // One that is running keeps what was agreed to, whatever is found meanwhile.
+        let id = o.view().offer.unwrap().id;
+        let job = o.begin(1, id).unwrap();
+        let newer = answer("a third signature");
+        assert_eq!(job.what, "another address");
+        assert!(!job.is_over());
+        drop(job);
+        assert!(o.begin(1, id).is_err());
+        // A new window has to agree to the new one as well.
+        assert!(o.close(1));
+        let window = o.open();
+        assert!(o.begin(window, id).is_err() && o.begin(1, newer).is_err());
+        assert_eq!(o.begin(window, newer).unwrap().what, "a third signature");
     }
 
     #[test]
