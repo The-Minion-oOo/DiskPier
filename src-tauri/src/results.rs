@@ -4,9 +4,10 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use diskpier_core::{Agent, DAYS, Report, Scan, Space, Verdict, history::Period};
+use diskpier_core::{Agent, DAYS, Report, Scan, Space, Verdict, history::Period, save::save};
 use serde::{Deserialize, Serialize};
 
 /// Changes whenever the form of the file does, so an old one is never misread.
@@ -35,7 +36,11 @@ pub struct Summary {
     /// When the scan started. It also tells one scan's numbers from another's.
     pub at: i64,
     pub drive: char,
+    /// All of it, and only the part that reads folders. Older files have that one in the
+    /// first place.
     seconds: f64,
+    #[serde(default)]
+    reading: f64,
     total: u64,
     pub free: u64,
     files: u64,
@@ -244,6 +249,7 @@ impl Results {
             at: scan.at,
             drive,
             seconds: scan.time.as_secs_f64(),
+            reading: scan.time.as_secs_f64(),
             total: space.total,
             free: space.free,
             files: scan.files,
@@ -267,12 +273,16 @@ impl Results {
         results
     }
 
-    /// Written under another name first, so a crash can't leave half a file.
+    /// The scan before it stays until all of this one is on the drive.
     pub fn save(&self, file: &Path) -> io::Result<()> {
-        let draft = file.with_extension("tmp");
-        let out = io::BufWriter::new(fs::File::create(&draft)?);
-        serde_json::to_writer(out, self)?;
-        fs::rename(draft, file)
+        save(file, &file.with_extension("tmp"), |out| {
+            serde_json::to_writer(out, self).map_err(io::Error::from)
+        })
+    }
+
+    /// How long the whole scan took, from the start to when it is ready to be saved.
+    pub fn took(&mut self, time: Duration) {
+        self.summary.seconds = time.as_secs_f64();
     }
 
     /// `None` if there is none yet, or it is damaged or from another version.
@@ -318,16 +328,21 @@ impl Results {
         (item.verdict == 0 && !item.gone).then(|| item.path.clone())
     }
 
-    /// Takes what was cleared off the lists, until the next scan.
-    pub fn cleared(&mut self, ids: &[usize], free: u64) {
-        for id in ids {
+    /// Takes what was cleared off the lists, until the next scan. Each one comes with the
+    /// bytes that went if some of it is still there, and `None` if all of it went.
+    pub fn cleared(&mut self, done: &[(usize, Option<u64>)], free: u64) {
+        for (id, some) in done {
             let Some(item) = self.items.get_mut(*id).filter(|i| !i.gone) else {
                 continue;
             };
-            item.gone = true;
+            let bytes = some.unwrap_or(item.size).min(item.size);
+            item.gone = some.is_none();
+            if !item.gone {
+                item.size -= bytes;
+            }
             if let Some(c) = self.summary.causes.iter_mut().find(|c| c.id == item.cause) {
-                c.size = c.size.saturating_sub(item.size);
-                c.by[0] = c.by[0].saturating_sub(item.size);
+                c.size = c.size.saturating_sub(bytes);
+                c.by[0] = c.by[0].saturating_sub(bytes);
             }
         }
         self.summary.free = free;
@@ -532,9 +547,15 @@ mod tests {
         let (size, ready) = (results.items[id].size, results.summary.ready);
         let whole = |r: &Results| r.summary.causes.iter().map(|c| c.size).sum::<u64>();
         let before = whole(&results);
+        // Only a part of it at first.
+        results.cleared(&[(id, Some(1000))], 6);
+        assert_eq!(results.items[id].size, size - 1000);
+        assert_eq!(results.summary.ready, ready - 1000);
+        assert_eq!(whole(&results), before - 1000);
+        assert!(results.clearable(id).is_some());
         // Twice, as if a page asked again.
-        results.cleared(&[id, 9999], 5);
-        results.cleared(&[id], 5);
+        results.cleared(&[(id, None), (9999, None)], 5);
+        results.cleared(&[(id, None)], 5);
         assert!(results.clearable(id).is_none());
         assert!(results.items(None).iter().all(|i| i.id != id));
         assert_eq!(results.summary.ready, ready - size);

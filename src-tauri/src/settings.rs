@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-use diskpier_core::DAYS;
+use diskpier_core::{
+    DAYS,
+    save::{patient, save},
+};
 use serde::{Deserialize, Serialize};
 use tauri::Theme;
 
@@ -56,6 +59,9 @@ pub struct Settings {
     pub drive: Option<char>,
     /// Width, height, and whether the window was maximized.
     pub window: Option<(f64, f64, bool)>,
+    /// There is a file, and Windows didn't let DiskPier read it. These must not replace it.
+    #[serde(skip)]
+    pub unread: bool,
 }
 
 impl Default for Settings {
@@ -73,28 +79,48 @@ impl Default for Settings {
             projects: BTreeMap::new(),
             drive: None,
             window: None,
+            unread: false,
         }
     }
 }
 
 const FILE: &str = "settings.json";
+const DAMAGED: &str = "settings-damaged.json";
 /// A limit of 100 TB is as good as none.
 const MOST: u32 = 100_000;
 
 impl Settings {
-    /// A missing or damaged file gives the usual settings.
+    /// A missing or damaged file gives the usual settings. A damaged one gets another name
+    /// first, because the next change would replace it.
     pub fn load(data: &Path) -> Self {
-        let text = fs::read_to_string(data.join(FILE)).unwrap_or_default();
-        serde_json::from_str::<Self>(&text)
-            .unwrap_or_default()
+        let file = data.join(FILE);
+        let text = match patient(|| fs::read(&file)) {
+            Ok(text) => text,
+            Err(e) => {
+                return Self {
+                    unread: e.kind() != io::ErrorKind::NotFound,
+                    ..Self::default()
+                };
+            }
+        };
+        serde_json::from_slice::<Self>(&text)
+            .unwrap_or_else(|_| {
+                let _ = fs::rename(&file, data.join(DAMAGED));
+                Self::default()
+            })
             .tidy()
     }
 
     pub fn save(&self, data: &Path) -> io::Result<()> {
+        if self.unread {
+            return Err(io::Error::other(
+                "Windows didn't let DiskPier read them when it started. Quit it and open it again.",
+            ));
+        }
         fs::create_dir_all(data)?;
-        let draft = data.join("settings.tmp");
-        fs::write(&draft, serde_json::to_string_pretty(self)?)?;
-        fs::rename(draft, data.join(FILE))
+        save(&data.join(FILE), &data.join("settings.tmp"), |out| {
+            serde_json::to_writer_pretty(out, self).map_err(io::Error::from)
+        })
     }
 
     /// What the page asked for. It has no say in the drive, the window's size and the time
@@ -104,6 +130,7 @@ impl Settings {
             drive: self.drive,
             window: self.window,
             looked: self.looked,
+            unread: self.unread,
             ..asked
         }
         .tidy()
@@ -131,6 +158,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
 
     #[test]
     fn keeps_what_the_page_may_not_change_and_corrects_the_rest() {
@@ -181,5 +209,38 @@ mod tests {
         assert_eq!(odd, Settings::default());
         let none = Settings::load(Path::new(r"C:\there is nothing here"));
         assert_eq!(none, Settings::default());
+    }
+
+    #[test]
+    fn a_failure_keeps_the_settings_from_before() {
+        let data = std::env::temp_dir().join(format!("diskpier-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        let mine = Settings {
+            days: 90,
+            ..Settings::default()
+        };
+        mine.save(&data).unwrap();
+        // The draft can't be made, as on a drive that is full.
+        fs::create_dir(data.join("settings.tmp")).unwrap();
+        assert!(Settings::default().save(&data).is_err());
+        assert_eq!(Settings::load(&data), mine);
+        fs::remove_dir(data.join("settings.tmp")).unwrap();
+        // Half a file, from before they were saved this way.
+        fs::write(data.join(FILE), "{\"days\":").unwrap();
+        assert_eq!(Settings::load(&data), Settings::default());
+        assert_eq!(fs::read(data.join(DAMAGED)).unwrap(), b"{\"days\":");
+        mine.save(&data).unwrap();
+        assert_eq!(Settings::load(&data), mine);
+        // Something else has the file to itself. What is in it must not be lost.
+        let mut alone = fs::File::options();
+        let alone = alone.read(true).share_mode(0);
+        let open = alone.open(data.join(FILE)).unwrap();
+        let usual = Settings::load(&data);
+        assert!(usual.unread && !usual.tray);
+        drop(open);
+        assert!(usual.save(&data).is_err());
+        assert!(usual.changed(Settings::default()).save(&data).is_err());
+        assert_eq!(Settings::load(&data), mine);
+        fs::remove_dir_all(data).unwrap();
     }
 }

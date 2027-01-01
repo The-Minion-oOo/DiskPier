@@ -1,9 +1,12 @@
 //! Which limits are passed, and which of them are news.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, io, path::Path};
+
+use diskpier_core::save::save;
 
 use crate::settings::Settings;
 
+/// As File Explorer and the rest of Windows count.
 const GB: u64 = 1 << 30;
 /// Holds the limits that were already told about, so each is told once.
 const FILE: &str = "told.json";
@@ -81,11 +84,10 @@ pub fn told(data: &Path) -> BTreeSet<String> {
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-/// At worst something is told twice, so a failure here isn't worth a message.
-pub fn save_told(data: &Path, told: &BTreeSet<String>) {
-    if let Ok(text) = serde_json::to_string(told) {
-        let _ = fs::write(data.join(FILE), text);
-    }
+pub fn save_told(data: &Path, told: &BTreeSet<String>) -> io::Result<()> {
+    save(&data.join(FILE), &data.join("told.tmp"), |out| {
+        serde_json::to_writer(out, told).map_err(io::Error::from)
+    })
 }
 
 #[cfg(test)]
@@ -156,6 +158,24 @@ mod tests {
         };
         assert_eq!((look('C', 5), look('D', 5)), (2, 2));
         assert_eq!((look('C', 5), look('D', 0), look('C', 5)), (0, 0, 0));
+    }
+
+    #[test]
+    fn what_was_told_survives_a_failure() {
+        let data = std::env::temp_dir().join(format!("diskpier-told-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        let all = BTreeSet::from(["C:free".to_owned()]);
+        assert!(save_told(&data, &all).is_err(), "there is no folder");
+        fs::create_dir(&data).unwrap();
+        save_told(&data, &all).unwrap();
+        assert_eq!(told(&data), all);
+        // The draft can't be made, so the file stays as it was.
+        fs::create_dir(data.join("told.tmp")).unwrap();
+        assert!(save_told(&data, &BTreeSet::new()).is_err());
+        assert_eq!(told(&data), all);
+        fs::write(data.join(FILE), "[\"C:fr").unwrap();
+        assert!(told(&data).is_empty());
+        fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

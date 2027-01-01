@@ -2,14 +2,14 @@
 //! It ends by itself when the window that started it is gone.
 
 use std::{
-    env,
+    env, fs,
     io::{self, BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitCode, Stdio},
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use diskpier_core::{Control, Places, history, local_offset, report, scan, space};
@@ -68,6 +68,7 @@ fn say(line: &str) {
 }
 
 fn work(drive: char) -> Result<(), String> {
+    let begun = Instant::now();
     let places = Places::from_env().ok_or("Couldn't find your user folder.")?;
     let data = data().ok_or("Couldn't find your user folder.")?;
     let root = PathBuf::from(format!("{drive}:\\"));
@@ -88,13 +89,31 @@ fn work(drive: char) -> Result<(), String> {
     let days = Settings::load(&data).days;
     let periods = history::periods(&found, &report, &folder, &volume, days);
     let space = space(&root).map_err(|e| format!("Couldn't measure {drive}: {e}"))?;
-    let results = Results::new(drive, &found, &report, (periods, days), space);
-    let save = || -> io::Result<()> {
-        history::save(&folder, &volume, &history::Snapshot::new(&found, &report))?;
-        history::prune(&folder, &volume, found.at, local_offset());
+    let mut results = Results::new(drive, &found, &report, (periods, days), space);
+    let snapshot = history::Snapshot::new(&found, &report);
+    keep(&folder, &volume, &snapshot, || {
+        results.took(begun.elapsed());
         results.save(&results_file(&data, drive))
-    };
-    save().map_err(|e| format!("Couldn't save the results: {e}"))
+    })
+    .map_err(|e| format!("Couldn't save the results: {e}"))
+}
+
+/// Saves a scan for later scans to compare with, and for the window. Old ones only go
+/// once both worked.
+fn keep(
+    folder: &Path,
+    volume: &str,
+    snapshot: &history::Snapshot,
+    results: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let file = history::save(folder, volume, snapshot)?;
+    if let Err(e) = results() {
+        // Nobody will see this scan, so nothing should be compared with it.
+        let _ = fs::remove_file(file);
+        return Err(e);
+    }
+    history::prune(folder, volume, snapshot.at, local_offset());
+    Ok(())
 }
 
 /// Lets go of a running scan's input, which ends it.
@@ -155,5 +174,47 @@ impl Running {
             _ if problem.trim().is_empty() => Err("The scan ended unexpectedly.".into()),
             _ => Err(problem.trim().to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn a_scan_that_cannot_be_saved_leaves_the_last_one() {
+        let top = env::temp_dir().join(format!("diskpier-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        let (folder, file) = (top.join("history"), top.join("last-scan-X.json"));
+        let now = crate::now();
+        // One old enough to be pruned, if the third scan worked.
+        let scan = |at| history::Snapshot {
+            at,
+            folders: vec![(0, "x".into(), 5)],
+        };
+        let results = |text: &'static str| {
+            let file = file.clone();
+            let write = move |out: &mut dyn Write| out.write_all(text.as_bytes());
+            move || diskpier_core::save::save(&file, &file.with_extension("tmp"), write)
+        };
+        let old = now - 300 * 86_400;
+        keep(&folder, "X-1", &scan(old), results("old")).unwrap();
+        keep(&folder, "X-1", &scan(now - 9), results("first")).unwrap();
+
+        // Something has the file open, so it can't be replaced.
+        let open = fs::File::options().read(true).share_mode(1).open(&file);
+        assert!(keep(&folder, "X-1", &scan(now), results("second")).is_err());
+        drop(open.unwrap());
+        assert_eq!(history::times(&folder, "X-1"), [old, now - 9]);
+        assert_eq!(fs::read(&file).unwrap(), b"first");
+
+        // After a restart it works as if nothing had happened.
+        keep(&folder, "X-1", &scan(now), results("third")).unwrap();
+        assert_eq!(history::times(&folder, "X-1"), [now - 9, now]);
+        assert_eq!(fs::read(&file).unwrap(), b"third");
+        let names = |f: &Path| fs::read_dir(f).unwrap().count();
+        assert_eq!((names(&folder), names(&top)), (2, 2), "drafts are left");
+        fs::remove_dir_all(top).unwrap();
     }
 }

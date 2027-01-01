@@ -6,7 +6,7 @@ use std::{
 };
 
 use tauri::{
-    AppHandle, Manager,
+    AppHandle, Manager, Runtime,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -63,6 +63,11 @@ pub fn set(app: &AppHandle, on: bool) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Takes the icon away at once. Nothing else of it changes.
+pub fn hide<R: Runtime>(app: &AppHandle<R>) {
+    app.remove_tray_by_id(ID);
+}
+
 /// Looks at the free space now and then, and scans once a day if asked to.
 pub fn watch(app: AppHandle) {
     taskbar::follow(app.clone(), ID);
@@ -109,6 +114,8 @@ fn look(handle: &AppHandle, failed: &mut Option<Instant>) {
 pub fn tell(handle: &AppHandle, free: u64, scanned: bool) {
     let app = handle.state::<App>();
     let settings = app.settings();
+    // The window and the daily look can both get here.
+    let _one = app.telling.lock().unwrap();
     let mut told = limits::told(&app.data);
     let before = told.clone();
     let news = {
@@ -118,7 +125,8 @@ pub fn tell(handle: &AppHandle, free: u64, scanned: bool) {
         limits::news(&settings, app.drive(), free, projects, &mut told)
     };
     if told != before {
-        limits::save_told(&app.data, &told);
+        // At worst something is told twice, so a failure isn't worth a message.
+        let _ = limits::save_told(&app.data, &told);
     }
     if settings.tray && handle.get_webview_window(WINDOW).is_none() {
         for alert in &news {

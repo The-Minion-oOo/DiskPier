@@ -223,6 +223,9 @@ dialog li{overflow-wrap:anywhere}
 .group{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 14px;padding:7px 0;border-bottom:1px solid var(--line)}
 .group span.gb{font-size:13px}
 .group .sm{color:var(--mute)}
+.group details{margin-top:4px}
+.group summary{cursor:pointer;color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.group .all{display:block;max-height:220px;overflow:auto;white-space:pre-wrap;margin-top:4px}
 .acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;align-items:center;padding:14px 24px;border-top:1px solid var(--line)}
 .acts p{margin-right:auto}
 #toast{position:fixed;right:24px;bottom:24px;width:min(380px,calc(100vw - 32px));background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px #0005;padding:12px 8px 12px 16px;z-index:5;display:flex;gap:8px;align-items:center}
