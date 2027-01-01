@@ -2,9 +2,9 @@
 
 use std::{
     ffi::{OsString, c_void},
-    io,
+    fs, io,
     mem::size_of,
-    os::windows::ffi::OsStrExt,
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
     ptr,
 };
@@ -16,10 +16,11 @@ use windows_sys::Win32::{
         SetLastError,
     },
     Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FileIdBothDirectoryInfo, GetCompressedFileSizeW, GetDiskFreeSpaceExW,
-        GetDriveTypeW, GetFileInformationByHandleEx, GetLogicalDrives,
+        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileIdBothDirectoryInfo, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, GetLogicalDrives,
         GetVolumeInformationByHandleW, INVALID_FILE_SIZE, OPEN_EXISTING, QueryDosDeviceW,
         SYNCHRONIZE,
     },
@@ -120,6 +121,25 @@ pub fn volume(path: &Path) -> io::Result<(u32, bool)> {
         serial,
         String::from_utf16_lossy(&name).trim_end_matches('\0') == "NTFS",
     ))
+}
+
+/// How many names a file has on its drive.
+pub fn names(path: &Path) -> io::Result<u32> {
+    // Only what Windows says about it is read, so another program can have it open.
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(verbatim(path))?;
+    // SAFETY: the struct is plain numbers, so all zeroes is valid, and the handle is open.
+    let (ok, about) = unsafe {
+        let mut about: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        let ok = GetFileInformationByHandle(file.as_raw_handle(), &mut about);
+        (ok, about)
+    };
+    match ok {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(about.nNumberOfLinks),
+    }
 }
 
 /// When today and each of the days before it began here, newest first, in Windows

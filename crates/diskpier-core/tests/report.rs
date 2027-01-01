@@ -17,6 +17,9 @@ use diskpier_core::{
 const BIG: usize = 3 << 20;
 const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
 
+/// Cargo ends names with a number like this.
+const HASH: &str = "0123456789abcdef";
+
 struct Home(PathBuf);
 
 impl Home {
@@ -68,12 +71,17 @@ impl Home {
     /// A website whose packages can be brought back.
     fn site(&self, project: &str) {
         self.put(&format!(r"{project}\package.json"), "{}");
-        let lock = r#"{"packages":{"node_modules/a":{},"node_modules/@org/b":{}}}"#;
+        let lock = r#"{"packages":{"node_modules/a":{"version":"1.0.0"},
+            "node_modules/@org/b":{"version":"2.0.0"}}}"#;
         self.put(&format!(r"{project}\package-lock.json"), lock);
         self.put(&format!(r"{project}\.gitignore"), "node_modules\n.next\n");
         self.commit(project);
         self.big(&format!(r"{project}\node_modules\a\index.js"));
-        self.put(&format!(r"{project}\node_modules\a\package.json"), "{}");
+        self.package(&format!(r"{project}\node_modules\a"), "a", "1.0.0");
+    }
+    fn package(&self, path: &str, name: &str, version: &str) {
+        let about = format!(r#"{{"name":"{name}","version":"{version}"}}"#);
+        self.put(&format!(r"{path}\package.json"), about);
     }
     fn git(&self, project: &str, args: &[&str]) {
         let done = Command::new("git")
@@ -116,7 +124,8 @@ impl Home {
         self.put(&format!(r"{target}\CACHEDIR.TAG"), TAG);
         self.put(&format!(r"{target}\.rustc_info.json"), "{}");
         self.big(&format!(r"{target}\debug\deps\a.rlib"));
-        self.put(&format!(r"{target}\debug\.fingerprint\x\y"), "z");
+        let fingerprint = format!(r"{target}\debug\.fingerprint\a-{HASH}\lib-a");
+        self.put(&fingerprint, "z");
     }
     fn places(&self) -> Places {
         let home = self.0.join("me");
@@ -228,6 +237,7 @@ fn your_own_files_in_a_build_folder_are_kept() {
     h.big(r"Codex\a\target\release\bundle\setup.exe");
     h.put(r"Codex\a\target\release\deps\x.d", "x");
     h.put(r"Codex\a\target\release\app.exe", "x");
+    h.put(r"Codex\a\target\release\app.d", "app.exe: main.rs");
     let i = h.item(r"Codex\a\target");
     let kept = names(&i);
     assert_eq!(kept, ["notes.txt", r"release\bundle", "screenshots"]);
@@ -337,8 +347,8 @@ fn web_caches_need_git_to_ignore_them() {
     h.put(r"Codex\site\package.json", "{}");
     h.put(r"Codex\site\.gitignore", ".next\ndist\n");
     h.commit(r"Codex\site");
-    h.big(r"Codex\site\.next\cache\a.bin");
-    h.big(r"Codex\site\.turbo\cache\a.bin");
+    h.big(r"Codex\site\.next\cache\a.js");
+    h.big(r"Codex\site\.turbo\cache\a.js");
     h.big(r"Codex\site\dist\app-setup.exe");
     h.big(r"Codex\site\out\mine.psd");
     assert_eq!(h.item(r"Codex\site\.next").verdict, Verdict::Rebuildable);
@@ -352,7 +362,7 @@ fn known_places_and_synced_folders() {
     let h = Home::new();
     for f in [
         r"Downloads\a.zip",
-        r"AppData\Local\npm-cache\_cacache\a",
+        r"AppData\Local\npm-cache\_cacache\content-v2\sha512\0a\1b\0123456789abcdef0123",
         r"AppData\Local\npm-cache\_npx\tool.js",
         r"AppData\Local\npm-cache\mine\a",
         r"AppData\Local\pip\cache\a",
@@ -454,6 +464,36 @@ fn a_chosen_number_of_days_uses_an_older_scan_or_file_dates() {
     );
     // Everything here was made today.
     assert_eq!(own(30), (None, s.folders[0].total as i64));
+}
+
+/// A scan that was cut short, or a drive that went bad.
+#[test]
+fn a_damaged_scan_is_skipped_for_an_older_one() {
+    let h = Home::new();
+    h.rust(r"Codex\weather");
+    let folder = h.at("history");
+    let mut old = h.snapshot();
+    let now = old.at;
+    let days_ago = |n: i64| now - n * 86400;
+    for n in [20, 10, 9] {
+        old.at = days_ago(n);
+        history::save(&folder, "C-1", &old).unwrap();
+    }
+    let week = |h: &Home| {
+        let (s, r) = h.look();
+        let [_, last, week, _] = history::periods(&s, &r, &folder, "C-1", 30);
+        (last.and_then(|p| p.since), week.unwrap().since)
+    };
+    assert_eq!(week(&h), (Some(days_ago(9)), Some(days_ago(9))));
+    let file = |n| folder.join(format!("C-1-{}.dph", days_ago(n)));
+    fs::write(file(9), "").unwrap();
+    let whole = fs::read(file(10)).unwrap();
+    fs::write(file(10), &whole[..whole.len() / 2]).unwrap();
+    // What a scan left behind when it was ended while saving doesn't count as one.
+    fs::write(folder.join("C-1.tmp"), &whole).unwrap();
+    assert_eq!(week(&h), (Some(days_ago(20)), Some(days_ago(20))));
+    fs::write(file(20), "x").unwrap();
+    assert_eq!(week(&h), (None, None), "then file dates have to do");
 }
 
 #[test]
@@ -742,7 +782,8 @@ fn small_empty_and_secret_files_are_kept_too() {
     }
     for f in [
         r"debug\examples\demo.exe",
-        r"debug\build\ssl-1\out\test.pem",
+        r"debug\examples\demo.d",
+        r"debug\build\ssl-0123456789abcdef\out\test.pem",
     ] {
         h.put(&format!(r"{t}\{f}"), "made by cargo");
     }
@@ -762,11 +803,8 @@ fn things_put_among_packages_are_kept() {
     let h = Home::new();
     h.site(r"Codex\site");
     let n = r"Codex\site\node_modules";
-    for f in [
-        r"@org\b\package.json",
-        r".bin\tool.cmd",
-        ".package-lock.json",
-    ] {
+    h.package(&format!(r"{n}\@org\b"), "@org/b", "2.0.0");
+    for f in [r".bin\tool.cmd", ".package-lock.json"] {
         h.put(&format!(r"{n}\{f}"), "{}");
     }
     for f in [r"my notes\a.txt", r"@org\mine\a.txt", ".env", "todo.txt"] {
@@ -877,9 +915,9 @@ fn the_newer_cargo_layout_is_recognised() {
     let t = r"Codex\a\target";
     fs::remove_dir_all(h.at(&format!(r"{t}\debug"))).unwrap();
     h.put(&format!(r"{t}\debug\.cargo-build-lock"), "");
-    h.big(&format!(r"{t}\debug\build\demo\ab12\out\libdemo.rlib"));
+    h.big(&format!(r"{t}\debug\build\demo\{HASH}\out\libdemo.rlib"));
     h.put(
-        &format!(r"{t}\debug\build\ssl\cd34\out\sample.pem"),
+        &format!(r"{t}\debug\build\ssl\{HASH}\out\sample.pem"),
         "sample",
     );
     h.put(&format!(r"{t}\debug\notes.txt"), "mine");
@@ -898,7 +936,8 @@ impl Home {
         self.commit(project);
         let b = format!(r"{project}\app\build");
         self.big(&format!(r"{b}\intermediates\dex\debug\classes.dex"));
-        self.put(&format!(r"{b}\intermediates\res\icon.png"), "copied");
+        let res = r"packaged_res\debug\packageDebugResources\drawable";
+        self.put(&format!(r"{b}\intermediates\{res}\icon.png"), "copied");
         self.put(&format!(r"{b}\kotlin\compileDebug\a.bin"), "z");
         self.put(&format!(r"{b}\tmp\jar\MANIFEST.MF"), "z");
         self.put(&format!(r"{b}\tmp\expandedArchives\lib\LICENSE.txt"), "z");
@@ -1018,7 +1057,8 @@ fn gradle_nuget_and_go_caches_are_known_by_place_and_layout() {
         &format!(r"{gradle}\CACHEDIR.TAG"),
         "# This file is a cache directory tag created by Gradle.",
     );
-    h.big(&format!(r"{gradle}\modules-2\files-2.1\a.jar"));
+    let jar = format!(r"org.left\left\1.0.0\{HASH}{HASH}01234567\left-1.0.0.jar");
+    h.big(&format!(r"{gradle}\modules-2\files-2.1\{jar}"));
     h.put(&format!(r"{gradle}\9.9.4\fileHashes\a.bin"), "z");
     h.put(&format!(r"{gradle}\my-jars\a.jar"), "mine");
     let build = r"AppData\Local\go-build";
@@ -1026,7 +1066,7 @@ fn gradle_nuget_and_go_caches_are_known_by_place_and_layout() {
         &format!(r"{build}\README"),
         "This directory holds cached build artifacts from the Go build system.\n",
     );
-    h.big(&format!(r"{build}\0a\0a11-d"));
+    h.big(&format!(r"{build}\0a\0a{HASH}-d"));
     h.put(&format!(r"{build}\trim.txt"), "1");
     h.put(&format!(r"{build}\fuzz\example.com\FuzzA\1"), "found");
     let modules = r"go\pkg\mod";

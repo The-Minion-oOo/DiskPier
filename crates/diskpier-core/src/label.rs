@@ -4,20 +4,23 @@
 //! and anything DiskPier can't read or Git can't confirm is the person's call.
 
 use std::{
-    collections::{BTreeSet, HashMap},
-    env, fs,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    env, fs, io,
     path::{Path, PathBuf},
     sync::{
-        Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
     thread,
 };
 
 use crate::{
-    Scan, git,
+    Control, Scan,
+    git::{self, Answer, Question, both},
     inside::{self, Kind},
-    marks, win,
+    marks,
+    scan::{scan, scan_one},
+    win,
 };
 
 const NONE: u32 = u32::MAX;
@@ -555,7 +558,46 @@ struct Walk<'a> {
     candidates: Vec<Candidate>,
 }
 
+/// What Git said about projects, so that it's asked only once for folders that are
+/// looked at together.
+#[derive(Debug, Default)]
+pub struct Facts(Mutex<HashMap<PathBuf, Arc<OnceLock<Vec<String>>>>>);
+
+impl Facts {
+    fn warnings(&self, repo: &Path) -> Vec<String> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = Arc::clone(all.entry(repo.to_owned()).or_default());
+        // Others can ask about other projects meanwhile.
+        drop(all);
+        one.get_or_init(|| warnings(repo)).clone()
+    }
+}
+
+/// Looks at one folder again, and not at the rest of its project. `facts` is for the
+/// warnings about unsaved work. Without it, there are none.
+pub fn report_one(
+    path: &Path,
+    places: &Places,
+    control: &Control,
+    facts: Option<&Facts>,
+) -> io::Result<Option<Item>> {
+    // A build folder's proof is beside it. A download cache is known by its place.
+    let cache = known(places)
+        .get(&key(path))
+        .is_some_and(|k| k.kind.is_some());
+    let found = match cache {
+        true => scan(path, control)?,
+        false => scan_one(path, control)?,
+    };
+    let items = label(&found, places, facts).items;
+    Ok(items.into_iter().find(|i| key(&i.path) == key(path)))
+}
+
 pub fn report(scan: &Scan, places: &Places) -> Report {
+    label(scan, places, Some(&Facts::default()))
+}
+
+fn label(scan: &Scan, places: &Places, facts: Option<&Facts>) -> Report {
     let mut walk = Walk {
         scan,
         places,
@@ -571,7 +613,7 @@ pub fn report(scan: &Scan, places: &Places) -> Report {
     };
     walk.run();
     walk.name_leftovers();
-    let mut items = prove(scan, &walk.tree, &walk.candidates);
+    let mut items = prove(scan, &walk.tree, &walk.candidates, facts);
     items.append(&mut walk.items);
     let used = walk.cause.iter().copied().collect();
     let causes = walk.causes.shown(&used, places);
@@ -891,13 +933,37 @@ fn each<T: Sync, R: Send>(inputs: &[T], job: impl Fn(&T) -> R + Sync) -> Vec<R> 
     done.into_iter().map(|(_, r)| r).collect()
 }
 
-fn prove(scan: &Scan, tree: &Tree, candidates: &[Candidate]) -> Vec<Item> {
-    let mut items: Vec<(Item, Option<&PathBuf>)> = each(candidates, |c| judge(scan, tree, c))
+fn prove(scan: &Scan, tree: &Tree, candidates: &[Candidate], facts: Option<&Facts>) -> Vec<Item> {
+    // What only Git can answer, for all folders of a project together.
+    let questions = each(candidates, question);
+    let mut repos: BTreeMap<&PathBuf, Vec<usize>> = BTreeMap::new();
+    for (i, c) in candidates.iter().enumerate() {
+        if let (Some(repo), Some(_)) = (&c.repo, &questions[i]) {
+            repos.entry(repo).or_default().push(i);
+        }
+    }
+    let repos: Vec<(&PathBuf, Vec<usize>)> = repos.into_iter().collect();
+    let answers = each(&repos, |(repo, all)| {
+        let asked: Vec<Question> = all.iter().filter_map(|i| questions[*i].clone()).collect();
+        git::about(repo, &asked)
+    });
+    let answers: HashMap<usize, Answer> = (repos.iter().zip(answers))
+        .flat_map(|((_, all), a)| all.iter().copied().zip(a))
+        .collect();
+    let all: Vec<usize> = (0..candidates.len()).collect();
+    let judged = each(&all, |i| {
+        let git = questions[*i].as_ref().zip(answers.get(i));
+        judge(scan, tree, &candidates[*i], git)
+    });
+    let mut items: Vec<(Item, Option<&PathBuf>)> = judged
         .into_iter()
         .zip(candidates)
         .filter_map(|(item, c)| Some((item?, c.repo.as_ref())))
         .collect();
 
+    let Some(facts) = facts else {
+        return items.into_iter().map(|(i, _)| i).collect();
+    };
     let mut repos: Vec<&PathBuf> = items
         .iter()
         .filter(|(i, _)| i.verdict == Verdict::Rebuildable)
@@ -908,7 +974,7 @@ fn prove(scan: &Scan, tree: &Tree, candidates: &[Candidate]) -> Vec<Item> {
     let notes: HashMap<&PathBuf, Vec<String>> = repos
         .iter()
         .copied()
-        .zip(each(&repos, |r| warnings(r)))
+        .zip(each(&repos, |r| facts.warnings(r)))
         .collect();
     for (item, repo) in &mut items {
         if let Some(found) = repo.and_then(|r| notes.get(r)) {
@@ -921,12 +987,18 @@ fn prove(scan: &Scan, tree: &Tree, candidates: &[Candidate]) -> Vec<Item> {
 fn warnings(repo: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let s = |n: usize| if n == 1 { "" } else { "s" };
-    match git::unsaved(repo) {
+    let settings = git::settings(repo);
+    let settings = settings.as_deref();
+    let (unsaved, unpushed) = both(
+        || settings.and_then(|s| git::unsaved(repo, s)),
+        || settings.and_then(|s| git::unpushed(repo, s)),
+    );
+    match unsaved {
         Some(0) => {}
         Some(n) => out.push(format!("{n} uncommitted file{} nearby", s(n))),
         None => out.push("Git couldn't check for uncommitted files".into()),
     }
-    match git::unpushed(repo) {
+    match unpushed {
         Some((_, false)) => out.push("This project has no online copy".into()),
         Some((0, true)) => {}
         Some((n, true)) => out.push(format!("{n} commit{} not online", s(n))),
@@ -964,7 +1036,40 @@ fn project_files(kind: Kind, beside: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn judge(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Item> {
+/// What Git has to say about a folder before it can be rebuildable. Nothing for a download
+/// cache, and for folders that are left alone anyway.
+fn question(c: &Candidate) -> Option<Question> {
+    let repo = c.repo.as_ref().filter(|_| c.why.is_empty())?;
+    if !plain(&c.path) || c.below & marks::CLOUD != 0 {
+        return None;
+    }
+    let inside = |path: &Path| {
+        let inside = path.strip_prefix(repo).ok()?.to_str()?;
+        Some(inside.replace('\\', "/"))
+    };
+    Some(Question {
+        folder: inside(&c.path)?,
+        beside: match asks_for_file(c) {
+            true => (project_files(c.kind, c.path.parent()?).iter())
+                .filter_map(|f| inside(f))
+                .collect(),
+            false => Vec::new(),
+        },
+    })
+}
+
+/// A person can keep their whole user folder in Git, with programs in it that Git was told
+/// to ignore. So Git has to have the project's own file too.
+fn asks_for_file(c: &Candidate) -> bool {
+    c.project_file && !matches!(c.kind, Kind::Cargo | Kind::Output)
+}
+
+fn judge(
+    scan: &Scan,
+    tree: &Tree,
+    c: &Candidate,
+    git: Option<(&Question, &Answer)>,
+) -> Option<Item> {
     let mut item = Item {
         folder: c.folder,
         path: c.path.clone(),
@@ -1017,11 +1122,16 @@ fn judge(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Item> {
     }
 
     let mut ignored = None;
-    if let Some(repo) = c.repo.as_ref().filter(|_| !cache) {
-        let inside = c.path.strip_prefix(repo).ok()?.to_str()?.replace('\\', "/");
-        match git::has_tracked_files(repo, &inside) {
-            Some(false) => {}
-            Some(true) => {
+    if c.repo.is_some() && !cache {
+        let (Question { beside, .. }, Answer { tracked, .. }) = git?;
+        ignored = git?.1.ignored;
+        let has = |name: &str| {
+            let (name, tracked) = (name.to_lowercase(), tracked.as_deref().unwrap_or_default());
+            tracked.contains(&name)
+        };
+        let others = beside.iter().filter(|f| has(f)).count();
+        match tracked {
+            Some(tracked) if tracked.len() > others => {
                 lower(
                     &mut item,
                     Keep,
@@ -1029,13 +1139,13 @@ fn judge(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Item> {
                 );
                 return Some(item);
             }
+            Some(_) => {}
             None => lower(
                 &mut item,
                 YourCall,
                 "Git couldn't confirm that none of your files are in here.",
             ),
         }
-        ignored = git::is_ignored(repo, &inside);
         if ignored != Some(true) && c.kind != Kind::Output {
             lower(
                 &mut item,
@@ -1043,18 +1153,7 @@ fn judge(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Item> {
                 "Git isn't set to ignore this folder, so it may be yours.",
             );
         }
-    }
-
-    if let Some(repo) = (c.repo.as_ref())
-        .filter(|_| c.project_file && !cache && !matches!(c.kind, Kind::Cargo | Kind::Output))
-    {
-        // A person can keep their whole user folder in Git, with programs in it that
-        // Git was told to ignore.
-        let tracked = |file: &PathBuf| {
-            let file = file.strip_prefix(repo).ok().and_then(Path::to_str);
-            file.is_some_and(|f| git::has_tracked_files(repo, &f.replace('\\', "/")) == Some(true))
-        };
-        if !project_files(c.kind, c.path.parent()?).iter().any(tracked) {
+        if asks_for_file(c) && others == 0 {
             let name = match c.kind {
                 Kind::Gradle => "build.gradle",
                 Kind::DotNet => "project file",
@@ -1096,6 +1195,13 @@ fn judge(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Item> {
                 &mut item,
                 YourCall,
                 "There's no lock file, so installing again could bring different versions.",
+            );
+        }
+        Kind::Packages if !inside::has_locks(c.path.parent()?) => {
+            lower(
+                &mut item,
+                YourCall,
+                "DiskPier can't read the lock file, so it can't tell which packages come back.",
             );
         }
         Kind::Packages if c.repo.is_none() => {
@@ -1225,27 +1331,7 @@ fn kept(scan: &Scan, tree: &Tree, c: &Candidate) -> Option<Vec<Kept>> {
         Some(at)
     };
     let project = c.path.parent()?;
-    let mut paths = inside::yours(c.kind, &c.path, project).ok()?;
-
-    // Published packages do carry sample keys, so this is only for Rust folders.
-    if c.kind == Kind::Cargo && c.below & marks::SECRET != 0 {
-        let mut stack = vec![(c.folder, c.path.clone())];
-        while let Some((at, path)) = stack.pop() {
-            if paths.contains(&path) || inside::is_build_script_output(&path) {
-                continue;
-            }
-            if scan.folders[at as usize].marks & marks::SECRET != 0 {
-                for f in inside::list(&path).ok()? {
-                    if !f.folder && inside::is_secret(&f.name) && !paths.contains(&f.path) {
-                        paths.push(f.path);
-                    }
-                }
-            }
-            for f in tree.children(at) {
-                stack.push((f, path.join(&*scan.folders[f as usize].name)));
-            }
-        }
-    }
+    let paths = inside::stays(c.kind, &c.path, project).ok()?;
     let mut kept: Vec<Kept> = paths
         .into_iter()
         .map(|path| {

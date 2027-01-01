@@ -18,23 +18,24 @@ use diskpier_core::{Places, verbatim};
 
 use super::*;
 
+mod safety;
+
 const BIG: usize = 2 << 20;
 const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
 const NOW: Duration = Duration::ZERO;
 
 struct Home(PathBuf);
 
-/// Programs that have to do with a test. A build that happens to run on the same PC
-/// would otherwise keep the made-up caches busy.
-pub fn only_ours(mut programs: Vec<win::Program>) -> Vec<win::Program> {
-    let ours = |text: &str| text.to_lowercase().contains("diskpier-clean-");
-    programs.retain(|p| {
-        ours(&p.file.to_string_lossy())
-            || p.command.as_deref().is_some_and(ours)
-            || (p.folder.as_ref()).is_some_and(|f| ours(&f.to_string_lossy()))
-    });
-    programs
-}
+/// What runs on this PC, without the ten quiet minutes.
+const SOON: Ask = Ask { quiet: NOW, ..REAL };
+/// For caches that wait for a tool anywhere on the PC, such as Gradle. A test shouldn't
+/// depend on what else is running. `caches_wait_for_a_tool_that_is_running` has the rest.
+const ALONE: Ask = Ask {
+    quiet: NOW,
+    programs: || Ok(Vec::new()),
+};
+/// Cargo and others end names with a number like this.
+const HASH: &str = "0123456789abcdef";
 
 /// Everything below a folder: names, contents, and where links lead.
 type Tree = BTreeMap<String, Vec<u8>>;
@@ -108,7 +109,7 @@ impl Home {
         for (f, data) in [
             ("CACHEDIR.TAG", TAG),
             (".rustc_info.json", "{}"),
-            (r"debug\.fingerprint\x\y", "z"),
+            (r"debug\.fingerprint\a-0123456789abcdef\lib-a", "z"),
             (r"debug\deps\id_rsa", "my key"),
             (r"release\deps\c.d", "z"),
             (r"release\bundle\setup.exe", "my installer"),
@@ -166,16 +167,45 @@ impl Home {
         }
     }
     fn store(&self) -> Store {
-        Store::practice(self.0.join("store")).unwrap()
+        // Some servers that run tests only have administrators.
+        Store::open(self.0.join("store"), true, Rights::Normal).unwrap()
+    }
+    fn check(&self, path: &Path, ask: Ask) -> Result<Preview, Skip> {
+        Session::with(&self.places(), &Control::default(), ask).preview(path)
     }
     fn see(&self, path: &Path) -> Result<Preview, Skip> {
-        check(path, &self.places(), NOW)
+        self.check(path, SOON)
+    }
+    /// The same as in the app, with its ten quiet minutes.
+    fn look(&self, path: &Path) -> Result<Preview, Skip> {
+        self.check(
+            path,
+            Ask {
+                quiet: QUIET,
+                ..ALONE
+            },
+        )
+    }
+    fn clear_looked(&self, seen: &Preview) -> Result<Cleared, Skip> {
+        let ask = Ask {
+            quiet: QUIET,
+            ..ALONE
+        };
+        self.run(seen, ask, &mut |_| Ok(()))
     }
     fn clear(&self, path: &Path) -> Result<Cleared, Skip> {
         self.clear_seen(&self.see(path)?)
     }
     fn clear_seen(&self, seen: &Preview) -> Result<Cleared, Skip> {
-        self.store().run(seen, &self.places(), NOW, &mut |_| Ok(()))
+        self.run(seen, SOON, &mut |_| Ok(()))
+    }
+    fn run(&self, seen: &Preview, ask: Ask, at: Hook) -> Result<Cleared, Skip> {
+        let (places, control) = (self.places(), Control::default());
+        let session = Session::with(&places, &control, ask);
+        self.store().run(seen, &session, at)
+    }
+    fn history(&self) -> Vec<Entry> {
+        log::read(&self.0.join("store").join(LOG))
     }
     /// Clears, and does something at one step along the way.
     fn meddle(
@@ -186,7 +216,7 @@ impl Home {
     ) -> Result<Cleared, Skip> {
         let seen = self.see(path).unwrap();
         let mut hook = |s| if s == when { f() } else { Ok(()) };
-        self.store().run(&seen, &self.places(), NOW, &mut hook)
+        self.run(&seen, SOON, &mut hook)
     }
     /// Clears, but the program dies on the spot the `nth` time it gets to a step.
     fn crash(&self, path: &Path, when: Step, mut nth: usize) {
@@ -200,7 +230,9 @@ impl Home {
                 }
             })
         });
-        assert!(panic::catch_unwind(die).is_err(), "never got to {when:?}");
+        if let Ok(done) = panic::catch_unwind(die) {
+            panic!("never got to {when:?}: {:?}", done.map(|d| d.problem));
+        }
     }
     fn settle<T>(&self, f: impl FnOnce(&mut Store, Unfinished) -> T) -> T {
         let job = self.job();
@@ -224,22 +256,28 @@ impl Home {
     fn site() -> (Self, PathBuf) {
         let h = Self::new();
         h.put(r"me\Codex\a\package.json", "{}");
-        let lock = r#"{"packages":{"node_modules/left":{},"node_modules/@org/right":{}}}"#;
+        let lock = r#"{"packages":{"node_modules/left":{"version":"1.0.0"},
+            "node_modules/@org/right":{"version":"1.0.0"}}}"#;
         h.put(r"me\Codex\a\package-lock.json", lock);
         h.put(r"me\Codex\a\.gitignore", "node_modules\n.next\n");
         h.git(&["init", "-q"]);
         h.git(&["add", "-A"]);
-        h.put(r"me\Codex\a\node_modules\left\package.json", "{}");
+        h.package("left", "left");
         h.put(r"me\Codex\a\node_modules\left\index.js", vec![7u8; BIG]);
         let packages = h.at("node_modules");
         (h, packages)
     }
+    /// Puts a package where `folder` says in `node_modules`.
+    fn package(&self, folder: &str, name: &str) {
+        let about = format!(r#"{{"name":"{name}","version":"1.0.0"}}"#);
+        let path = format!(r"me\Codex\a\node_modules\{folder}\package.json");
+        self.put(&path, about);
+    }
+    /// Only the history may be left.
     fn store_is_empty(&self) {
-        assert!(
-            tree(&self.0.join("store")).keys().eq(["holding", "lock"]),
-            "{:?}",
-            tree(&self.0.join("store")).keys()
-        );
+        let mut left = tree(&self.0.join("store"));
+        left.remove(LOG);
+        assert!(left.keys().eq(["holding", "lock"]), "{:?}", left.keys());
     }
 }
 
@@ -326,9 +364,14 @@ fn practice_stores_refuse_real_folders() {
     assert_eq!(tree(&target), before);
     // That is only for tests. The app works on real folders.
     let seen = h.see(&target).unwrap();
-    let mut store = Store::new(h.0.join("store")).unwrap();
-    store.run(&seen, &h.places(), NOW, &mut |_| Ok(())).unwrap();
+    let mut store = Store::open(h.0.join("store"), false, Rights::Normal).unwrap();
+    let (places, control) = (h.places(), Control::default());
+    let session = Session::with(&places, &control, SOON);
+    store.run(&seen, &session, &mut |_| Ok(())).unwrap();
     assert_eq!(tree(&target), only_mine());
+    // Its history is beside its folder, and has nothing to do with practice.
+    assert_eq!(history(&h.0.join("store"), false).len(), 1);
+    assert_eq!(history(&h.0.join("store"), true), []);
     assert!(matches!(h.see(&target.join("gone")), Err(Skip::Gone)));
 }
 
@@ -359,8 +402,12 @@ fn links_are_never_followed() {
     h.put(r"precious\photo.jpg", "irreplaceable");
     let precious = h.0.join("precious");
     // Cargo's own places lose the link. One a person made elsewhere stays a link.
-    let (inner, outer) = (r"debug\build\x\link", r"debug\deps\link");
-    h.put(r"me\Codex\a\target\debug\build\x\y", "");
+    let (inner, outer) = (
+        r"debug\build\x-0123456789abcdef\out\link",
+        r"debug\deps\link",
+    );
+    let script = r"me\Codex\a\target\debug\build\x-0123456789abcdef";
+    h.put(&format!(r"{script}\out\y"), "");
     h.link(&target.join(inner), &precious);
     h.link(&target.join(outer), &precious);
     fs::hard_link(
@@ -559,7 +606,7 @@ fn folders_in_use_are_skipped() {
     drop(lock);
 
     // Something changed just now.
-    let recent = check(&target, &h.places(), Duration::from_secs(600));
+    let recent = h.check(&target, REAL);
     assert!(matches!(recent, Err(Skip::Busy(Busy::JustChanged(_)))));
     h.store_is_empty();
     h.clear(&target).unwrap();
@@ -657,7 +704,11 @@ fn only_one_diskpier_can_clear() {
     let (h, target) = Home::project();
     let mut second = None;
     h.meddle(&target, Step::Noted, || {
-        second = Some(Store::new(h.0.join("store")).unwrap_err().kind());
+        second = Some(
+            Store::open(h.0.join("store"), false, Rights::Normal)
+                .unwrap_err()
+                .kind(),
+        );
         Ok(())
     })
     .unwrap();
@@ -783,6 +834,8 @@ fn read_only_and_very_long_paths() {
 #[test]
 fn only_packages_in_the_lock_file_go() {
     let (h, packages) = Home::site();
+    h.package(r"@org\right", "@org/right");
+    h.package(".left-a1B2c3D4", "left");
     for f in [
         r"@org\right\index.js",
         r".bin\left.cmd",
@@ -837,7 +890,7 @@ fn notes_in_odd_places_are_kept() {
 
     let (h, _) = Home::site();
     let next = h.at(".next");
-    h.put(r"me\Codex\a\.next\cache\x", vec![7u8; BIG]);
+    h.put(r"me\Codex\a\.next\cache\x.js", vec![7u8; BIG]);
     for f in ["BUILD_ID", "build-manifest.json", r"static\a.js"] {
         h.put(&format!(r"me\Codex\a\.next\{f}"), "made by next");
     }
@@ -927,25 +980,33 @@ fn space_shared_with_other_folders_is_not_promised() {
 
 #[test]
 fn download_caches_stay_in_place_and_lose_only_their_downloads() {
+    let content = format!(r"_cacache\content-v2\sha512\0a\1b\{HASH}");
+    let http = format!(r"http-v2\0\a\1\b\2\{HASH}");
+    let server = format!("index.crates.io-{HASH}");
+    let (krate, index, source) = (
+        format!(r"cache\{server}\left-1.0.0.crate"),
+        format!(r"index\{server}\config.json"),
+        format!(r"src\{server}\left-1.0.0\.cargo-ok"),
+    );
     let caches = [
         (
             r"npm-cache",
-            vec!["_cacache"],
+            vec![&*content],
             vec![r"_npx\tool.js", r"mine\a.txt"],
         ),
         (
             r"pip\cache",
-            vec!["http-v2", "wheels"],
+            vec![&*http, r"wheels\0a\1b\left-1.0.0-py3-none-any.whl"],
             vec!["CACHEDIR.TAG", r"mine\a.txt"],
         ),
         (
             r"uv\cache",
-            vec!["archive-v0", "wheels-v5"],
+            vec![r"archive-v0\abc\left.py", r"wheels-v5\pypi\left\1.0.0.whl"],
             vec!["CACHEDIR.TAG", r"mine\a.txt"],
         ),
         (
             r"..\..\.cargo\registry",
-            vec!["cache", "index", "src"],
+            vec![&*krate, &*index, &*source],
             vec!["CACHEDIR.TAG", r"mine\a.txt"],
         ),
     ];
@@ -960,9 +1021,7 @@ fn download_caches_stay_in_place_and_lose_only_their_downloads() {
             fs::create_dir_all(to.parent().unwrap()).unwrap();
             fs::write(to, data).unwrap();
         };
-        parts
-            .iter()
-            .for_each(|p| put(&format!(r"{p}\x"), &[7; BIG]));
+        parts.iter().for_each(|p| put(p, &[7; BIG]));
         stays.iter().for_each(|s| put(s, b"stays"));
         let before = win::identity(&cache).unwrap();
         // Something in what stays may be in use the whole time.
@@ -974,7 +1033,8 @@ fn download_caches_stay_in_place_and_lose_only_their_downloads() {
         h.clear(&cache).unwrap_or_else(|e| panic!("{cache:?}: {e}"));
         drop(open);
         assert_eq!(win::identity(&cache).unwrap(), before);
-        assert!(parts.iter().all(|p| !cache.join(p).exists()), "{cache:?}");
+        let first = |p: &str| cache.join(p.split('\\').next().unwrap());
+        assert!(parts.iter().all(|p| !first(p).exists()), "{cache:?}");
         assert!(stays.iter().all(|s| cache.join(s).exists()), "{cache:?}");
         h.store_is_empty();
     }
@@ -985,25 +1045,34 @@ fn downloads_wait_while_cargo_uses_them() {
     let h = Home::new();
     let cargo = h.0.join(r"me\.cargo");
     let registry = cargo.join("registry");
-    for part in ["cache", "index", "src"] {
-        fs::create_dir_all(registry.join(part)).unwrap();
-        fs::write(registry.join(part).join("x"), vec![7; BIG]).unwrap();
+    for (part, file) in [
+        ("cache", "left-1.0.0.crate"),
+        ("index", "config.json"),
+        ("src", r"left-1.0.0\.cargo-ok"),
+    ] {
+        let server = format!("index.crates.io-{HASH}");
+        h.put(
+            &format!(r"me\.cargo\registry\{part}\{server}\{file}"),
+            vec![7; BIG],
+        );
     }
     // Cargo keeps this one beside `registry`, not in it.
     let lock = fs::File::create(cargo.join(".package-cache")).unwrap();
     lock.lock().unwrap();
-    assert!(matches!(
-        h.clear(&registry),
-        Err(Skip::Busy(Busy::Building))
-    ));
-    assert!(registry.join(r"src\x").exists());
+    let during = h.clear(&registry);
+    assert!(
+        matches!(during, Err(Skip::Busy(Busy::Building))),
+        "{during:?}"
+    );
+    let source = format!(r"src\index.crates.io-{HASH}\left-1.0.0\.cargo-ok");
+    assert!(registry.join(source).exists());
     drop(lock);
     h.clear(&registry).unwrap();
 }
 
 #[test]
 fn a_wrong_date_far_ahead_does_not_block_for_good() {
-    let (_h, target) = Home::project();
+    let (h, target) = Home::project();
     let set = |ahead| {
         let file = OpenOptions::new()
             .write(true)
@@ -1012,17 +1081,13 @@ fn a_wrong_date_far_ahead_does_not_block_for_good() {
         file.set_modified(std::time::SystemTime::now() + Duration::from_secs(ahead))
             .unwrap();
     };
-    // Everything was made just now, so look only at a short time.
-    thread::sleep(Duration::from_millis(1200));
+    safety::age(&target);
     set(400 * 86_400);
-    let quiet = Duration::from_secs(1);
-    let far = busy::busy(&target, &target, quiet, &[]).unwrap();
-    assert_eq!(far, None);
+    let quiet = QUIET;
+    h.check(&target, Ask { quiet, ..ALONE }).unwrap();
     set(0);
-    assert!(matches!(
-        busy::busy(&target, &target, quiet, &[]),
-        Ok(Some(Busy::JustChanged(_)))
-    ));
+    let near = h.check(&target, Ask { quiet, ..ALONE });
+    assert!(matches!(near, Err(Skip::Busy(Busy::JustChanged(_)))));
 }
 
 /// Not a test of its own: the next one runs it as a separate program.
@@ -1044,8 +1109,8 @@ fn clears_until_killed() {
 /// Windows still writes out what it was given.
 #[test]
 fn killed_for_real() {
-    let (mut whole, mut undone, mut finished) = (0, 0, 0);
-    for round in 0..24u64 {
+    let (whole, undone, finished) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
+    let one = |round: u64| {
         let (h, target) = Home::project();
         for i in 0..600 {
             h.put(&format!(r"me\Codex\a\target\debug\deps\{i}.o"), "object");
@@ -1070,20 +1135,28 @@ fn killed_for_real() {
         let left = store.leftovers().unwrap();
         assert!(left.lost.is_empty() && left.jobs.len() < 2, "{left:?}");
         for job in left.jobs {
-            if job.deleting || round % 2 == 0 {
+            if job.deleting || round.is_multiple_of(2) {
                 store.finish(job).unwrap();
-                finished += 1;
+                finished.fetch_add(1, Relaxed);
             } else {
                 store.put_back(&job).unwrap();
-                undone += 1;
+                undone.fetch_add(1, Relaxed);
             }
         }
         drop(store);
         let after = tree(&target);
         assert!(after == before || after == only_mine(), "round {round}");
-        whole += u32::from(after == before);
+        whole.fetch_add(u32::from(after == before), Relaxed);
         h.store_is_empty();
-    }
+    };
+    // Four at a time, each with its own home.
+    thread::scope(|s| {
+        for first in 0..4 {
+            let one = &one;
+            s.spawn(move || (first..24).step_by(4).for_each(one));
+        }
+    });
+    let [whole, undone, finished] = [whole, undone, finished].map(AtomicU32::into_inner);
     println!("left whole {whole}, put back {undone}, finished {finished}");
     assert!(
         finished + undone > 0,
@@ -1170,7 +1243,8 @@ impl Home {
         ] {
             h.put(&format!(r"me\Codex\a\build\{f}"), data);
         }
-        h.put(r"me\Codex\a\build\intermediates\a.dex", vec![7u8; BIG]);
+        let dex = r"me\Codex\a\build\intermediates\dex\debug\a.dex";
+        h.put(dex, vec![7u8; BIG]);
         let build = h.at("build");
         (h, build)
     }
@@ -1242,7 +1316,10 @@ fn the_new_caches_lose_only_their_downloads() {
         (
             r".gradle\caches",
             ("CACHEDIR.TAG", "# created by Gradle."),
-            vec![(r"modules-2\x", ""), (r"9.9.4\transforms\x", "")],
+            vec![
+                (r"modules-2\metadata-2.1\a.bin", ""),
+                (r"9.9.4\transforms\a.bin", ""),
+            ],
             vec![(r"mine\a.txt", "mine")],
         ),
         (
@@ -1251,13 +1328,16 @@ fn the_new_caches_lose_only_their_downloads() {
                 "README",
                 "This directory holds cached build artifacts from the Go build system.",
             ),
-            vec![(r"00\x", ""), (r"ff\x", "")],
+            vec![
+                (r"00\0123456789abcdef-a", ""),
+                (r"ff\0123456789abcdef-a", ""),
+            ],
             vec![(r"fuzz\example.com\FuzzA\1", "found")],
         ),
         (
             r"go\pkg\mod",
             (r"mine\a.txt", "mine"),
-            vec![(r"cache\download\x", ""), (r"github.com\a\b@v1\x", "")],
+            vec![(r"cache\download\v1.zip", ""), (r"github.com\a\b@v1\x", "")],
             vec![],
         ),
         (
@@ -1275,7 +1355,13 @@ fn the_new_caches_lose_only_their_downloads() {
         for (f, data) in &parts {
             put(f, data);
             let folder = Path::new(f).parent().unwrap().to_str().unwrap();
-            let big = format!(r"me\{cache}\{folder}\big.bin");
+            // Go's caches have no files that end in `.bin`.
+            let big = match cache {
+                r"AppData\Local\go-build" => "abcdef0123456789-d",
+                r"go\pkg\mod" => "big.zip",
+                _ => "big.bin",
+            };
+            let big = format!(r"me\{cache}\{folder}\{big}");
             h.put(&big, vec![7u8; BIG]);
             let file = h.0.join(big);
             let mut set = fs::metadata(&file).unwrap().permissions();
@@ -1283,7 +1369,10 @@ fn the_new_caches_lose_only_their_downloads() {
             fs::set_permissions(&file, set).unwrap();
         }
         stays.iter().for_each(|(f, data)| put(f, data));
-        h.clear(&top).unwrap_or_else(|e| panic!("{cache}: {e}"));
+        let seen = h.check(&top, ALONE);
+        let seen = seen.unwrap_or_else(|e| panic!("{cache}: {e}"));
+        let done = h.run(&seen, ALONE, &mut |_| Ok(()));
+        done.unwrap_or_else(|e| panic!("{cache}: {e}"));
         let first = |f: &str| f.split('\\').next().unwrap().to_owned();
         for (f, _) in &parts {
             assert!(!top.join(first(f)).exists(), "{cache}: {f}");
@@ -1301,6 +1390,7 @@ fn caches_wait_for_a_tool_that_is_running() {
         file: file.into(),
         folder: None,
         command: Some(command.into()),
+        unclear: false,
     };
     let gradle = [program(
         r"C:\jdk\bin\java.exe",
