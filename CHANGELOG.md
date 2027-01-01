@@ -15,4 +15,6 @@ The first version, not released yet.
 - Set limits for free space and for each project.
 - Stay by the clock, scan once a day and start with Windows. All three are off at first.
 - Ask questions that fixed rules answer from the last scan.
+- Look for a newer version once a day, and install it when you choose **Update**. You can turn
+  the check off.
 - Choose another drive to scan.

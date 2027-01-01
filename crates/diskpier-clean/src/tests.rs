@@ -24,6 +24,18 @@ const NOW: Duration = Duration::ZERO;
 
 struct Home(PathBuf);
 
+/// Programs that have to do with a test. A build that happens to run on the same PC
+/// would otherwise keep the made-up caches busy.
+pub fn only_ours(mut programs: Vec<win::Program>) -> Vec<win::Program> {
+    let ours = |text: &str| text.to_lowercase().contains("diskpier-clean-");
+    programs.retain(|p| {
+        ours(&p.file.to_string_lossy())
+            || p.command.as_deref().is_some_and(ours)
+            || (p.folder.as_ref()).is_some_and(|f| ours(&f.to_string_lossy()))
+    });
+    programs
+}
+
 /// Everything below a folder: names, contents, and where links lead.
 type Tree = BTreeMap<String, Vec<u8>>;
 

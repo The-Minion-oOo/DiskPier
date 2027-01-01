@@ -17,6 +17,9 @@ html,body{height:100%}
 body{margin:0;background:var(--shade),var(--win);color:var(--ink);font:14px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr);cursor:default;user-select:none}
 .path,.why,#toast p,#answers,dialog p,.group{user-select:text;cursor:auto}
 ::placeholder{color:var(--mute);opacity:1}
+#update{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:5px 12px;border-radius:7px;background:var(--soft)}
+#update:empty{display:none}
+#update p{flex:1 1 240px}
 #practice{flex-basis:100%;padding:3px 12px;border-radius:7px;background:color-mix(in srgb,var(--v1) 26%,transparent)}
 h1,h2,h3,p{margin:0}
 h1,h2,.strip b{font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;font-weight:600}
@@ -176,6 +179,7 @@ button.tile:hover{outline:2px solid var(--ink);outline-offset:-2px}
 .tile.tiny{padding:0;font-size:0}
 .key{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:12px;color:var(--mute)}
 
+.two{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 .set{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 20px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}
 .sub{margin-left:22px}
 .sw{appearance:none;position:relative;width:42px;height:24px;margin:0;border:1px solid var(--mute);border-radius:12px;background:var(--soft);flex:none}

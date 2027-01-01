@@ -12,6 +12,7 @@ mod startup;
 mod taskbar;
 mod toast;
 mod tray;
+mod update;
 
 use std::{
     env,
@@ -22,7 +23,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     ipc::Channel, webview::PageLoadEvent, window::Color,
@@ -50,9 +51,15 @@ struct App {
     opening: Mutex<()>,
     /// The page a new window shows first.
     first: Mutex<Option<&'static str>>,
+    update: update::Found,
 }
 
 type Answer<T> = Result<T, String>;
+
+fn now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default().as_secs() as i64
+}
 
 /// Rust sends the page JSON text it has already made, because the rows belong to
 /// results that another scan may replace.
@@ -119,9 +126,7 @@ impl App {
     /// Whether the last scan is a day old, or there is none.
     fn is_day_old(&self) -> bool {
         let at = Results::time(&scanning::results_file(&self.data, self.drive()));
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.unwrap_or_default().as_secs() as i64;
-        at.is_none_or(|at| !(0..86_400).contains(&(now - at)))
+        at.is_none_or(|at| !(0..86_400).contains(&(now() - at)))
     }
 
     /// The page's numbers mean something only for the scan they came from.
@@ -381,14 +386,41 @@ fn choose_drive(app: State<App>, drive: char) -> Answer<()> {
     Ok(())
 }
 
-/// Opens one of two fixed addresses in the browser. The page can't send another.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Page {
+    Project,
+    Label,
+    /// What is new in the version that the last check found.
+    News,
+}
+
+/// Opens one of the project's own pages in the browser. The page can't send an address.
 #[tauri::command(async)]
-fn project_page(wrong_label: Option<bool>) -> Answer<()> {
-    let address = match wrong_label {
-        Some(true) => format!("{PROJECT}/issues/new?template=wrong_label.yml"),
-        _ => PROJECT.to_owned(),
+fn project_page(app: State<App>, page: Page) -> Answer<()> {
+    let address = match page {
+        Page::Project => PROJECT.to_owned(),
+        Page::Label => format!("{PROJECT}/issues/new?template=wrong_label.yml"),
+        Page::News => app.update.notes().ok_or("Check for updates first.")?,
     };
     tauri_plugin_opener::open_url(address, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Waiting for GitHub must not hold up the other commands.
+async fn aside<T: Send + 'static>(job: impl FnOnce() -> Answer<T> + Send + 'static) -> Answer<T> {
+    let done = tauri::async_runtime::spawn_blocking(job).await;
+    done.map_err(|e| e.to_string())?
+}
+
+/// The number of a newer version, or `null`.
+#[tauri::command]
+async fn look_for_update(handle: AppHandle, asked: bool) -> Answer<Option<String>> {
+    aside(move || update::look(&handle, asked)).await
+}
+
+#[tauri::command]
+async fn install_update(handle: AppHandle) -> Answer<()> {
+    aside(move || update::install(&handle)).await
 }
 
 /// A scan without a window. A window that opens meanwhile stops it.
@@ -555,6 +587,7 @@ fn main() -> ExitCode {
                 open_at(app, None);
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             start,
             review,
@@ -572,7 +605,9 @@ fn main() -> ExitCode {
             settle,
             choose_drive,
             start_with_windows,
-            project_page
+            project_page,
+            look_for_update,
+            install_update
         ])
         .setup(move |tauri| {
             let handle = tauri.handle();
@@ -584,6 +619,7 @@ fn main() -> ExitCode {
                 work: Mutex::default(),
                 opening: Mutex::default(),
                 first: Mutex::default(),
+                update: update::Found::default(),
                 settings: Mutex::new(settings.clone()),
             });
             if settings.tray {

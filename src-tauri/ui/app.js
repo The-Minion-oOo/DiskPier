@@ -68,6 +68,8 @@ let plan = null;         // what the last check approved
 let busy = "";           // "check", or "clear" while files are being deleted
 let halted = false;      // Stop was pressed
 let again = false;       // scan once the dialog is closed
+let newer = null;        // the number of a newer version
+let updating = false;    // it is being downloaded
 
 const TOAST = $("#toast");
 let hushing;
@@ -574,13 +576,32 @@ const settingsPage = () => h`<div class="pad"><h1>Settings</h1>
 <div class="set"><div><b>Stay by the clock</b><br><span class="mute sm">Closing the window leaves a small icon beside the clock that watches your limits.</span></div>${toggle('data-set="tray"', "Stay by the clock", settings.tray)}</div>
 <div class="set sub"><div><b>Scan once a day</b><br><span class="mute sm">Only while the window is closed, and never on battery.${!settings.tray && " Needs Stay by the clock."}</span></div>${toggle('data-set="dailyScan"', "Scan once a day", settings.tray && settings.dailyScan, !settings.tray)}</div>
 <div class="set sub"><div><b>Start with Windows</b><br><span class="mute sm">Starts with just the icon, without a window.${!settings.tray && " Needs Stay by the clock."}</span></div>${toggle('data-set="startup"', "Start with Windows", startup, !settings.tray)}</div>
+<div class="set"><div><b>Look for updates</b><br><span class="mute sm">Asks GitHub when you open DiskPier, at most once a day. Nothing is installed until you choose Update.</span></div>${toggle('data-set="updates"', "Look for updates", settings.updates)}</div>
 <div class="set"><div><b>Clearing history</b><br><span class="mute sm">${cleared.length ? h`${size(sum(cleared, (c) => c.bytes))} in all.${cleared.slice(0, 5).map((c) => h`<br>${size(c.bytes)} from ${folderCount(c.places)}, ${when(c.at)}`)}` : "Nothing cleared yet."}</span></div></div>
-<div class="set"><div><b>Privacy</b><br><span class="mute sm">No account, no tracking and no internet connection. Your folder list stays on this PC.</span></div></div>
+<div class="set"><div><b>Privacy</b><br><span class="mute sm">No account and no tracking. Your folder list stays on this PC. DiskPier itself only goes online to look for updates.</span></div></div>
 ${S && h`<div class="set"><div><b>Last scan</b><br><span class="mute sm">${count(S.files, "file", "files")} in ${count(S.folders, "folder", "folders")}, ${when(S.at)}. It took ${count(Math.round(S.seconds), "second", "seconds")}.${S.refused > 0 && ` Windows refused to show ${count(S.refused, "folder", "folders")}.`}</span></div></div>`}
-<div class="set"><div><b>DiskPier ${version}</b><br><span class="mute sm">Free and open source.</span></div><button class="btn" data-do="project">Open the project page</button></div></div>`;
+<div class="set"><div><b>DiskPier ${version}</b><br><span class="mute sm">Free and open source.</span></div><div class="two"><button class="btn" data-do="look">Check for updates</button><button class="btn" data-do="project">Open the project page</button></div></div></div>`;
 const empty = () => h`<div class="empty"><h1>See what filled ${drive}:</h1><p>DiskPier reads folder names, sizes and dates. A scan never changes your files. The first one can take a minute or two.</p>
 <div id="first">${firstScan()}</div></div>`;
 const firstScan = () => scanning ? h`${meter()}<p data-progress>${progress()}</p>${halting()}` : h`<button class="btn pri" data-do="scan">Scan ${drive}:</button>`;
+
+// ---- Updates
+const drawUpdate = () => {
+  $("#update").innerHTML = newer ? h`<p>${updating ? `Downloading DiskPier ${newer}. DiskPier closes to install it and opens again.` : h`<b>DiskPier ${newer} is available.</b> You have ${version}.`}</p>
+${!updating && h`<button class="btn" data-do="news">What's new</button><button class="btn" data-do="later">Later</button><button class="btn pri" data-do="update">Update</button>`}`.text : "";
+};
+const look = async (asked) => {
+  try {
+    const found = await invoke("look_for_update", { asked });
+    if (found) { newer = found; drawUpdate(); } else if (asked) say(`DiskPier ${version} is the newest version.`, true);
+  } catch (e) { if (asked) say(String(e)); }
+};
+const update = async () => {
+  updating = true; drawUpdate();
+  // DiskPier ends while this waits, unless something goes wrong.
+  try { await invoke("install_update"); } catch (e) { say(String(e)); }
+  updating = false; drawUpdate();
+};
 
 // ---- Scanning
 const progress = () => scanning.stopping ? "Stopping…" : scanning.labels ? "Checking what can be rebuilt…" : `Reading folders: ${scanning.folders.toLocaleString("en-US")}`;
@@ -775,8 +796,12 @@ document.addEventListener("click", async (e) => {
   else if (d.do === "tray") { settings.tray = true; await save(); draw("#main"); }
   else if (d.do === "daily") { settings.dailyScan = true; await save(); draw("#main"); }
   else if (d.do === "limits") { allLimits = true; draw(`[data-gb="${d.after}"]`); }
-  else if (d.do === "project") ask("project_page");
-  else if (d.do === "wrong") ask("project_page", { wrongLabel: true });
+  else if (d.do === "project") ask("project_page", { page: "project" });
+  else if (d.do === "wrong") ask("project_page", { page: "label" });
+  else if (d.do === "news") ask("project_page", { page: "news" });
+  else if (d.do === "look") { b.ariaDisabled = "true"; await look(true); b.ariaDisabled = null; }
+  else if (d.do === "update") update();
+  else if (d.do === "later") { newer = null; drawUpdate(); $("#main").focus({ preventScroll: true }); }
   else if (d.do === "scan") scan();
   // The second click of a double-click on Scan again lands on this button.
   else if (d.do === "stop") { if (Date.now() - scanning?.since > 500) stopScan(); }
@@ -879,6 +904,7 @@ new ResizeObserver(drawMap).observe($("#main"));
   take(start.summary);
   if (start.first) await go(start.first); else draw();
   drawScan();
+  look(false);
   // A clearing left half done comes first. The scan then follows it.
   const wanted = settings.scanOnOpen && S;
   if (await settleUp()) again = wanted; else if (wanted) scan();

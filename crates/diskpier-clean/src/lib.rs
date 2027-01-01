@@ -164,6 +164,8 @@ fn check(path: &Path, places: &Places, quiet: Duration) -> Result<Preview, Skip>
         });
     }
     let programs = win::running_programs()?;
+    #[cfg(test)]
+    let programs = tests::only_ours(programs);
     if let Some(busy) = busy::tool(kind, path, &programs) {
         return Err(Skip::Busy(busy));
     }

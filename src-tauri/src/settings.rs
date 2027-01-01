@@ -40,6 +40,10 @@ pub struct Settings {
     pub tray: bool,
     /// Scan once a day while only the tray icon is there.
     pub daily_scan: bool,
+    /// Ask GitHub for a newer version when the window opens, at most once a day.
+    pub updates: bool,
+    /// When it last did, in seconds since 1970.
+    pub looked: Option<i64>,
     /// Which period the first page compares: today, the last scan, this week or `days`.
     pub period: u8,
     /// The person's own number of days.
@@ -61,6 +65,8 @@ impl Default for Settings {
             scan_on_open: true,
             tray: false,
             daily_scan: false,
+            updates: true,
+            looked: None,
             period: 2,
             days: 30,
             free: Limit { gb: 50, on: false },
@@ -91,11 +97,13 @@ impl Settings {
         fs::rename(draft, data.join(FILE))
     }
 
-    /// What the page asked for. It has no say in the drive and the window's size.
+    /// What the page asked for. It has no say in the drive, the window's size and the time
+    /// of the last check.
     pub fn changed(&self, asked: Self) -> Self {
         Self {
             drive: self.drive,
             window: self.window,
+            looked: self.looked,
             ..asked
         }
         .tidy()
@@ -129,11 +137,13 @@ mod tests {
         let mine = Settings {
             drive: Some('D'),
             window: Some((900.0, 700.0, true)),
+            looked: Some(7),
             ..Settings::default()
         };
         let mut asked = Settings {
             drive: Some('Z'),
             window: None,
+            looked: None,
             tray: true,
             ..Settings::default()
         };
@@ -148,7 +158,10 @@ mod tests {
             },
         );
         let now = mine.changed(asked);
-        assert_eq!((now.drive, now.window), (mine.drive, mine.window));
+        assert_eq!(
+            (now.drive, now.window, now.looked),
+            (mine.drive, mine.window, mine.looked)
+        );
         assert!(now.tray);
         assert_eq!(now.free.gb, 1);
         assert_eq!((now.period, now.days), (3, 182));
@@ -161,6 +174,7 @@ mod tests {
         let old = r#"{"theme":"dark","scanOnOpen":false}"#;
         let old: Settings = serde_json::from_str(old).unwrap();
         assert!(old.theme == Look::Dark && !old.scan_on_open && !old.tray);
+        assert!(old.updates && old.looked.is_none());
         assert_eq!((old.period, old.days), (2, 30));
         let odd = r#"{"drive":"/","window":[1,1,false]}"#;
         let odd = serde_json::from_str::<Settings>(odd).unwrap().tidy();

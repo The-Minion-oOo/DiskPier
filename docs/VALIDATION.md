@@ -38,6 +38,12 @@ I used the release build on Windows 11 with made-up projects and checked that:
 - the installer needs no administrator rights, and uninstalling keeps the scans unless you
   choose to delete them.
 
+I tried the update check in a test build with its own key and a small server on my PC. The
+window offered a newer version and nothing else. DiskPier refused a changed download, one that
+was signed for another version and one from another address. It stopped a running scan before the
+installer started, and closing the window during the download installed nothing. With the setting
+off, it sent no request.
+
 I also cleared build folders of my own projects once with an earlier build. The preview promised
 4,757 MB, and Windows reported 4,765 MB more free space.
 
@@ -50,6 +56,8 @@ each Gradle `build` folder, `outputs` was on the list of what stays.
 - .NET, NuGet, Cursor and Grok Build folders from the real tools. Their tests only use
   made-up ones.
 - Clearing real Gradle and Go folders. Only made-up ones were cleared.
+- An update from a real release, because there is none yet. The test used a stand-in for the
+  installer.
 - A full drive, a ReFS drive and files that are only in OneDrive's cloud.
 - Clearing on a drive other than `C:`.
 - Narrator or another screen reader. I checked names, order and focus in the page itself.

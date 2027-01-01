@@ -9,8 +9,8 @@ running, so these are normal numbers and not the best ones. MB means 1,000,000 b
 | Memory with the window open | 100 MB |
 | Memory by the clock, with the window closed | 4.5 MB |
 | Memory of the scan, while it runs | 231 MB at most |
-| Installer | 2.3 MB |
-| Installed | 10 MB |
+| Installer | 2.7 MB |
+| Installed | 11 MB |
 | One saved scan | 0.5 MB |
 
 The PC has an AMD Ryzen 7 9800X3D, an NVMe SSD and Windows 11. An older PC, a hard disk or a

@@ -46,6 +46,17 @@ before it becomes HTML.
 Only one scan, check or clearing runs at a time. If you close the window during a
 clearing, it hides, finishes the folder it's on and then closes.
 
+## Updates
+
+`update.rs` is the only code that goes online. It uses Tauri's updater with Windows' own
+TLS. It reads `latest.json` from the latest GitHub release when the window opens, at most
+once a day, or when you ask. The page only learns the version number.
+
+An installer has to come from this project's releases. Its signature has to fit the public
+key in [tauri.conf.json](../src-tauri/tauri.conf.json), and it also covers the version
+number, so an older installer can't pass for a newer one. Before the installer starts, a
+scan is stopped and a clearing has to be finished.
+
 ## The icon by the clock
 
 With **Stay by the clock** on, closing the window ends the WebView2 processes and
