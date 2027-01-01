@@ -22,7 +22,7 @@ struct Setup {
     hash: u64,
     /// In seconds since 1970.
     at: i64,
-    /// Not known before the updater has put it there.
+    /// Not known before the updater has put it there. Nothing is ever removed without it.
     #[serde(default)]
     place: Option<Place>,
 }
@@ -60,9 +60,12 @@ fn write(data: &Path, all: &[Setup]) -> io::Result<()> {
     })
 }
 
-/// Right before an installer is put into the temporary folder and started.
+/// Right before an installer is put into the temporary folder and started. If this fails,
+/// [`locate`] must not follow, because it would find an older note.
 pub fn note(data: &Path, version: &str, bytes: &[u8], at: i64) -> io::Result<()> {
     let mut all = read(data);
+    // Nobody will ever know where these went.
+    all.retain(|s| s.place.is_some());
     all.push(Setup {
         version: version.to_owned(),
         size: bytes.len() as u64,
@@ -71,6 +74,13 @@ pub fn note(data: &Path, version: &str, bytes: &[u8], at: i64) -> io::Result<()>
         place: None,
     });
     write(data, &all)
+}
+
+/// The installer didn't start, so its note is of no use.
+pub fn forget(data: &Path) -> io::Result<()> {
+    let mut all = read(data);
+    all.retain(|s| s.place.is_some());
+    keep(data, &all)
 }
 
 /// Right after the updater has put it there, and before it starts. From then on, only that
@@ -89,7 +99,7 @@ pub fn locate(temp: &Path, data: &Path, name: &str) -> io::Result<()> {
             fits.push(found.place);
         }
     }
-    // If there is a copy of it already, nobody can tell them apart later, so both stay.
+    // If there is a copy of it already, nobody can tell them apart, so both stay.
     if fits.len() == 1 {
         setup.place = fits.pop();
         noted.push(setup);
@@ -97,8 +107,8 @@ pub fn locate(temp: &Path, data: &Path, name: &str) -> io::Result<()> {
     write(data, &noted)
 }
 
-/// Removes the installers of earlier updates, at most one for each note. Without a note,
-/// `temp` isn't even looked at.
+/// Removes the installers of earlier updates, and only those that [`locate`] has seen.
+/// Without a note, `temp` isn't even looked at.
 pub fn tidy(temp: &Path, data: &Path, name: &str) -> io::Result<()> {
     let mut noted = read(data);
     if noted.is_empty() {
@@ -106,9 +116,13 @@ pub fn tidy(temp: &Path, data: &Path, name: &str) -> io::Result<()> {
     }
     // One that is still running can't be removed yet, so its note stays.
     noted.retain(|setup| is_version(&setup.version) && remove(temp, name, setup).is_err());
-    match noted.is_empty() {
+    keep(data, &noted)
+}
+
+fn keep(data: &Path, all: &[Setup]) -> io::Result<()> {
+    match all.is_empty() {
         true => fs::remove_file(list(data)),
-        false => write(data, &noted),
+        false => write(data, all),
     }
 }
 
@@ -129,32 +143,23 @@ fn candidates(temp: &Path, name: &str, setup: &Setup) -> io::Result<Vec<String>>
 /// Removes the installer and its folder. Anything that isn't surely it stays, and that is no
 /// error.
 fn remove(temp: &Path, name: &str, setup: &Setup) -> io::Result<()> {
-    let mut folders = candidates(temp, name, setup)?;
-    if let Some(place) = &setup.place {
-        folders.retain(|f| *f == place.name);
-    }
-    let mut found = Vec::new();
-    for folder in &folders {
-        found.extend(find(temp, name, setup, folder, true)?);
-    }
-    if let (Some(place), [], [folder]) = (&setup.place, &found[..], &folders[..]) {
-        return remove_empty(&temp.join(folder), place);
-    }
-    // Without its place, one of two could be somebody's copy.
-    let Ok([one]) = <[Found; 1]>::try_from(found) else {
+    // What only looks like it could be somebody's copy, even if there is just one.
+    let Some(place) = &setup.place else {
         return Ok(());
     };
-    if setup
-        .place
-        .as_ref()
-        .is_some_and(|place| *place != one.place)
-    {
+    if !candidates(temp, name, setup)?.contains(&place.name) {
         return Ok(());
     }
-    delete(&one.file)?;
-    drop(one.file);
+    let Some(found) = find(temp, name, setup, &place.name, true)? else {
+        return remove_empty(&temp.join(&place.name), place);
+    };
+    if found.place != *place {
+        return Ok(());
+    }
+    delete(&found.file)?;
+    drop(found.file);
     // Fails if there is something in it again.
-    delete(&one.folder)
+    delete(&found.folder)
 }
 
 /// The installer can be gone already, while something still had its folder open.
@@ -314,6 +319,7 @@ mod tests {
         let lab = Lab::new("real");
         lab.note("0.2.0", "the installer");
         lab.put(SETUP, "the installer");
+        lab.locate();
         // It still runs.
         let running = open(&lab.0.join(SETUP), FILE_SHARE_READ).unwrap();
         lab.tidy();
@@ -525,6 +531,125 @@ mod tests {
         lab.tidy();
         assert!(lab.0.join(SETUP).exists() && lab.0.join(COPY).exists());
         drop(running);
+    }
+
+    /// What can be in the temporary folder while DiskPier's own note says too little.
+    #[test]
+    fn a_note_without_a_place_removes_nothing() {
+        let fits = [SETUP, COPY, EMPTY];
+        // Nothing, one that fits, several of them, and folders that are empty.
+        for there in 0..1 << fits.len() {
+            let lab = Lab::new(&format!("no-place-{there}"));
+            lab.note("0.2.0", "the installer");
+            for (_, path) in (fits.iter().enumerate()).filter(|(n, _)| there & (1 << n) != 0) {
+                match *path == EMPTY {
+                    true => fs::create_dir(lab.0.join(path)).unwrap(),
+                    false => lab.put(path, "the installer"),
+                }
+            }
+            let before = lab.all();
+            lab.tidy();
+            assert_eq!(lab.all(), before, "{there}");
+            assert_eq!(lab.notes(), 0, "{there}");
+        }
+
+        // As earlier versions wrote it, which didn't know about places.
+        let lab = Lab::new("legacy");
+        lab.put(SETUP, "the installer");
+        let (at, hash) = (crate::now(), hash(b"the installer"));
+        let text = format!(r#"[{{"version":"0.2.0","size":13,"hash":{hash},"at":{at}}}]"#);
+        fs::write(list(&lab.0.join("data")), text).unwrap();
+        assert_eq!(lab.notes(), 1, "it can be read");
+        lab.tidy();
+        assert!(lab.0.join(SETUP).exists() && lab.notes() == 0);
+    }
+
+    /// DiskPier or the PC stopped between two steps, and a later update goes well.
+    #[test]
+    fn an_older_unfinished_note_never_gets_a_place() {
+        // It had put its installer there, or it hadn't.
+        for written in [false, true] {
+            let lab = Lab::new(&format!("older-{written}"));
+            lab.note("0.1.9", "the installer");
+            let old = lab.0.join(r"temp\DiskPier-0.1.9-updater-old");
+            if written {
+                let file = r"temp\DiskPier-0.1.9-updater-old\DiskPier-0.1.9-installer.exe";
+                lab.put(file, "the installer");
+            }
+            lab.note("0.2.0", "the installer");
+            assert_eq!(lab.notes(), 1, "only the new one");
+            lab.put(SETUP, "the installer");
+            lab.locate();
+            // Asking once more changes nothing.
+            lab.put(COPY, "the installer");
+            lab.locate();
+            lab.tidy();
+            assert!(!lab.0.join(SETUP).exists() && lab.0.join(COPY).exists());
+            assert_eq!(old.exists(), written);
+        }
+
+        // Several of them, as a file from an earlier version can have, and one is confirmed.
+        let lab = Lab::new("pending");
+        let confirmed = lab.update("0.1.9", "DiskPier-0.1.9-updater-old");
+        let file = list(&lab.0.join("data"));
+        let text = fs::read(&file).unwrap();
+        let mut all: Vec<serde_json::Value> = serde_json::from_slice(&text).unwrap();
+        for version in ["0.2.0", "0.1.9", "0.2.0"] {
+            let mut one = all[0].clone();
+            one["version"] = version.into();
+            one["place"] = serde_json::Value::Null;
+            all.push(one);
+        }
+        fs::write(&file, serde_json::to_vec(&all).unwrap()).unwrap();
+        lab.put(SETUP, "the installer");
+        lab.put(COPY, "the installer");
+        assert_eq!(lab.notes(), 4);
+        lab.tidy();
+        assert!(!confirmed.parent().unwrap().exists());
+        assert!(lab.0.join(SETUP).exists() && lab.0.join(COPY).exists());
+        assert_eq!(lab.notes(), 0);
+    }
+
+    #[test]
+    fn a_place_that_could_not_be_saved_counts_as_unknown() {
+        let lab = Lab::new("unsaved");
+        let data = lab.0.join("data");
+        let earlier = lab.update("0.1.9", "DiskPier-0.1.9-updater-old");
+        lab.note("0.2.0", "the installer");
+        lab.put(SETUP, "the installer");
+        // Nothing can be written there.
+        let blocked = list(&data).with_extension("tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert!(locate(&lab.0.join("temp"), &data, "DiskPier").is_err());
+        assert!(note(&data, "0.3.0", b"x", crate::now()).is_err());
+        assert!(forget(&data).is_err());
+        assert_eq!(lab.notes(), 2);
+        fs::remove_dir(blocked).unwrap();
+        lab.tidy();
+        // The one before it is still known.
+        assert!(lab.0.join(SETUP).exists() && !earlier.exists());
+        assert_eq!(lab.notes(), 0);
+    }
+
+    #[test]
+    fn damaged_or_missing_notes_remove_nothing() {
+        let lab = Lab::new("broken");
+        let real = lab.update("0.2.0", "DiskPier-0.2.0-updater-aB3xYz");
+        let file = list(&lab.0.join("data"));
+        let whole = fs::read(&file).unwrap();
+        let before = lab.all();
+        for end in 0..whole.len() {
+            fs::write(&file, &whole[..end]).unwrap();
+            lab.tidy();
+            assert_eq!(lab.all(), before, "{end}");
+        }
+        fs::remove_file(&file).unwrap();
+        lab.tidy();
+        assert_eq!(lab.all(), before);
+        // Whole again, it still works.
+        fs::write(&file, &whole).unwrap();
+        lab.tidy();
+        assert!(!real.exists() && !file.exists());
     }
 
     #[test]

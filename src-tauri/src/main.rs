@@ -20,7 +20,10 @@ use std::{
     env,
     path::PathBuf,
     process::ExitCode,
-    sync::{Mutex, MutexGuard, RwLock, TryLockError, atomic::Ordering::Relaxed},
+    sync::{
+        Mutex, MutexGuard, RwLock, TryLockError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -57,6 +60,8 @@ struct App {
     /// Held while limits are compared with what was told before.
     telling: Mutex<()>,
     update: update::Found,
+    /// Whether there is a note about the installer that is about to start.
+    noted: AtomicBool,
 }
 
 type Answer<T> = Result<T, String>;
@@ -87,6 +92,7 @@ impl App {
             first: Mutex::default(),
             telling: Mutex::default(),
             update: update::Found::default(),
+            noted: AtomicBool::new(false),
         }
     }
 

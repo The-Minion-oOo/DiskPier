@@ -196,8 +196,8 @@ fn updater<R: Runtime>(handle: &AppHandle<R>) -> Result<Updater, Error> {
         .installer_arg("/R")
         // The installer is in the temporary folder now, and it starts right after this.
         .on_before_exit(move || {
-            let (data, name) = (&leaving.state::<App>().data, &leaving.package_info().name);
-            let _ = leftover::locate(&env::temp_dir(), data, name);
+            let name = &leaving.package_info().name;
+            locate(&leaving.state::<App>(), &env::temp_dir(), name);
             // Windows would go on showing the icon of a program that is gone.
             tray::hide(&leaving);
         })
@@ -402,14 +402,36 @@ fn try_to(handle: &AppHandle, window: u64, offer: u64, progress: &Channel<View>)
         if let Some(window) = handle.get_webview_window(WINDOW) {
             remember_size(&app, &window);
         }
-        // Without a note, its installer just stays in the temporary folder.
-        let _ = leftover::note(&app.data, &job.what.version, bytes, now());
-        job.what.install(bytes).inspect_err(|_| {
+        start(&app, &job.what.version, bytes, || job.what.install(bytes)).inspect_err(|_| {
             // The icon goes right before the installer starts.
             let _ = tray::set(handle, app.settings().tray);
         })
     };
     carry_out(&app, &job, &agent(handle), LIMITS, tell, launch)
+}
+
+/// Starts an installer, with a note about it for [`tidy`]. Without one, it just stays in the
+/// temporary folder.
+fn start<E>(
+    app: &App,
+    version: &str,
+    bytes: &[u8],
+    install: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    let noted = leftover::note(&app.data, version, bytes, now()).is_ok();
+    app.noted.store(noted, Relaxed);
+    install().inspect_err(|_| {
+        app.noted.store(false, Relaxed);
+        // Removing goes by the place, so one that stays does no harm.
+        let _ = leftover::forget(&app.data);
+    })
+}
+
+/// The installer is in `temp` now. Only its own note may say where.
+fn locate(app: &App, temp: &Path, name: &str) {
+    if app.noted.swap(false, Relaxed) {
+        let _ = leftover::locate(temp, &app.data, name);
+    }
 }
 
 /// Everything between the click and the installer. `launch` is the last step, and nothing

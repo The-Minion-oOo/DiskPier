@@ -392,6 +392,7 @@ fn a_build_that_cannot_update_never_tidies() {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("DiskPier-0.2.0-installer.exe"), "x").unwrap();
         leftover::note(&lab.data, "0.2.0", b"x", now()).unwrap();
+        leftover::locate(&temp, &lab.data, "DiskPier").unwrap();
         tidy(&lab.handle, &lab.data, &temp);
         assert_eq!(folder.exists(), !goes);
     }
@@ -692,13 +693,76 @@ fn old_installers_are_removed_and_nothing_else() {
     fs::create_dir_all(&data).unwrap();
     for version in ["0.2.0", "0.3.0"] {
         leftover::note(&data, version, b"x", now()).unwrap();
+        leftover::locate(&temp, &data, "DiskPier").unwrap();
     }
+    // Once more, without that last step.
+    leftover::note(&data, "0.3.0", b"x", now()).unwrap();
     leftover::tidy(&temp, &data, "DiskPier").unwrap();
     fs::remove_dir_all(data).unwrap();
     assert!(stays.iter().all(|f| temp.join(f).exists()));
     assert!(temp.join("DiskPier-0.3.0-updater-x").exists());
     assert_eq!(fs::read_dir(&temp).unwrap().count(), stays.len() + 1);
     fs::remove_dir_all(temp).unwrap();
+}
+
+/// From the click to the next start, with and without trouble on the way.
+#[test]
+fn only_the_note_of_this_update_gets_a_place() {
+    let place = |temp: &Path, id: &str| {
+        let folder = temp.join(format!("DiskPier-0.2.0-updater-{id}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("DiskPier-0.2.0-installer.exe"), "x").unwrap();
+        folder
+    };
+    let lab = || {
+        let lab = Lab::new();
+        let temp = lab.data.join("temp");
+        fs::create_dir_all(&temp).unwrap();
+        (lab, temp)
+    };
+    let has_notes = |lab: &Lab| lab.data.join("installers.json").exists();
+
+    // It goes well, and somebody makes a copy later.
+    let (one, temp) = lab();
+    let app = one.handle.state::<App>();
+    let done: Result<(), ()> = start(&app, "0.2.0", b"x", || {
+        place(&temp, "real");
+        locate(&app, &temp, "DiskPier");
+        Ok(())
+    });
+    done.unwrap();
+    let copy = place(&temp, "backup");
+    tidy(&one.handle, &one.data, &temp);
+    assert!(!temp.join("DiskPier-0.2.0-updater-real").exists());
+    assert!(copy.exists() && !has_notes(&one));
+
+    // The installer doesn't start, so its note goes again.
+    let (one, temp) = lab();
+    let app = one.handle.state::<App>();
+    let done = start(&app, "0.2.0", b"x", || Err("blocked"));
+    assert_eq!(done, Err("blocked"));
+    assert!(!has_notes(&one));
+    let copy = place(&temp, "backup");
+    locate(&app, &temp, "DiskPier");
+    tidy(&one.handle, &one.data, &temp);
+    assert!(copy.exists());
+
+    // An earlier update got no further than its note, and this one can't write its own. The
+    // older note isn't about what is there now.
+    let (one, temp) = lab();
+    let app = one.handle.state::<App>();
+    leftover::note(&one.data, "0.2.0", b"x", now()).unwrap();
+    let blocked = one.data.join("installers.tmp");
+    fs::create_dir(&blocked).unwrap();
+    let done: Result<(), ()> = start(&app, "0.2.0", b"x", || {
+        place(&temp, "unknown");
+        fs::remove_dir(&blocked).unwrap();
+        locate(&app, &temp, "DiskPier");
+        Ok(())
+    });
+    done.unwrap();
+    tidy(&one.handle, &one.data, &temp);
+    assert!(temp.join("DiskPier-0.2.0-updater-unknown").exists() && !has_notes(&one));
 }
 
 #[test]
