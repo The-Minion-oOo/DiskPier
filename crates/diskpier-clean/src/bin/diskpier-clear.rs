@@ -14,7 +14,7 @@ const HELP: &str = "Usage: diskpier-clear <folder> [--yes]
   --yes        Clears it for good. Only below a folder holding .diskpier-practice
   --leftovers  Lists practice clearings that were interrupted
   --undo       Puts those folders back where that is still possible
-  --finish     Finishes them";
+  --finish     Deletes the rest of what the preview showed, and puts back anything else";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -100,6 +100,12 @@ fn clear(folder: &str) -> Result<(), String> {
         };
         println!("{how} {} ({})", s.path.display(), mb(s.bytes as i64));
     }
+    if done.shared > 0 {
+        println!(
+            "{} of it has another name elsewhere, so that space isn't free.",
+            mb(done.shared as i64)
+        );
+    }
     println!("The drive has {} more free space.", mb(done.gained));
     for k in &done.kept {
         println!("Kept {}", k.display());
@@ -127,12 +133,28 @@ fn leftovers(undo: Option<bool>) -> Result<(), String> {
                 store.put_back(&job).map_err(|e| format!("{path}: {e}"))?;
                 println!("Put back {path}");
             }
-            Some(false) => {
-                store.finish(job).map_err(|e| format!("{path}: {e}"))?;
-                println!("Finished {path}");
+            Some(true) if !job.can_finish() => {
+                store
+                    .put_back_rest(&job)
+                    .map_err(|e| format!("{path}: {e}"))?;
+                println!("Put back what was left of {path}");
             }
-            _ if job.deleting => println!("{path}: deleting had begun, so it can only be finished"),
-            _ => println!("{path}: can be undone or finished"),
+            Some(false) if job.can_finish() => {
+                let kept = store.finish(job).map_err(|e| format!("{path}: {e}"))?;
+                println!("Finished {path}");
+                for k in kept {
+                    println!("Kept {}", k.display());
+                }
+            }
+            _ => {
+                let can = match (job.deleting, job.can_finish()) {
+                    (false, true) => "can be undone or finished",
+                    (false, false) => "can only be undone",
+                    (true, true) => "deleting had begun, so it can only be finished",
+                    (true, false) => "deleting had begun, and what is left can only be put back",
+                };
+                println!("{path}: {can}. It's in {}", store.held(&job).display());
+            }
         }
     }
     for folder in left.lost {

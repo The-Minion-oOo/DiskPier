@@ -17,4 +17,4 @@ mod win;
 
 pub use label::{Agent, Facts, Item, Kept, Places, Report, Verdict, report, report_one};
 pub use scan::{Control, DAYS, Folder, Scan, scan};
-pub use win::{Space, drives, local_offset, on_battery, peak_memory, space, verbatim};
+pub use win::{Entry, Space, drives, list, local_offset, on_battery, peak_memory, space, verbatim};

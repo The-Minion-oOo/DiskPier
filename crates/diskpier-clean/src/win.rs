@@ -3,7 +3,7 @@
 use std::{
     env,
     ffi::OsString,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io,
     mem::size_of,
     os::windows::{
@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use diskpier_core::verbatim;
+use diskpier_core::{save::patient, verbatim};
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{FILE_STAT_INFORMATION, FileStatInformation, NtQueryInformationByName},
@@ -27,15 +27,21 @@ use windows_sys::Wdk::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE,
-        UNICODE_STRING,
+        CloseHandle, ERROR_DIR_NOT_EMPTY, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
+        ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
+        OBJ_CASE_INSENSITIVE, UNICODE_STRING,
     },
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_SPARSE_FILE,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FileIdInfo, GetCompressedFileSizeW, GetFileInformationByHandle,
-        GetFileInformationByHandleEx, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
+        FileDispositionInfoEx, FileIdInfo, GetCompressedFileSizeW, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, MOVEFILE_WRITE_THROUGH, MoveFileExW, SYNCHRONIZE,
+        SetFileInformationByHandle,
     },
     System::{
         Diagnostics::Debug::ReadProcessMemory,
@@ -84,6 +90,10 @@ pub fn identity(path: &Path) -> io::Result<Identity> {
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(verbatim(path))?;
+    identity_of(&file)
+}
+
+pub fn identity_of(file: &File) -> io::Result<Identity> {
     // SAFETY: the struct is plain numbers, so all zeroes is valid. The handle is open for
     // the whole call and the size matches the struct.
     let (ok, info) = unsafe {
@@ -125,6 +135,174 @@ pub fn hold(path: &Path) -> io::Result<File> {
         )));
     }
     Ok(file)
+}
+
+/// What tells one file from another with the same name.
+#[derive(Debug, Clone, Copy)]
+pub struct About {
+    /// Zero if it isn't known.
+    pub id: u64,
+    pub created: i64,
+    pub written: i64,
+    pub size: u64,
+    /// What it takes on the drive. Zero if it isn't known.
+    pub space: u64,
+    attributes: u32,
+    /// How many names it has. Zero if it isn't known.
+    names: u32,
+}
+
+impl About {
+    pub fn is_folder(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+    pub fn is_link(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    /// Whether an open file is the one that was listed. A list can be behind for a file that
+    /// was written to under another name, and that name keeps what was written.
+    pub fn is_still(&self, listed: &Self) -> bool {
+        let same = (self.id, self.is_folder(), self.is_link())
+            == (listed.id, listed.is_folder(), listed.is_link());
+        let as_it_was = (self.created, self.written, self.size)
+            == (listed.created, listed.written, listed.size);
+        same && (as_it_was || self.is_folder() || self.names > 1)
+    }
+}
+
+impl From<&Metadata> for About {
+    fn from(meta: &Metadata) -> Self {
+        Self {
+            id: 0,
+            created: meta.creation_time() as i64,
+            written: meta.last_write_time() as i64,
+            size: meta.len(),
+            space: 0,
+            attributes: meta.file_attributes(),
+            names: 0,
+        }
+    }
+}
+
+/// One name in a folder.
+pub struct Listed {
+    pub name: OsString,
+    pub about: About,
+    /// A link, or a junction, and not only a file that is kept in an unusual way.
+    leads_away: bool,
+}
+
+impl Listed {
+    pub fn is_real_folder(&self) -> bool {
+        self.about.is_folder() && !self.leads_away
+    }
+}
+
+/// Everything right inside a folder.
+pub fn list(folder: &Path) -> io::Result<Vec<Listed>> {
+    /// Set in the tag of links and junctions.
+    const LEADS_AWAY: u32 = 0x2000_0000;
+    let wide: Vec<u16> = (verbatim(folder).as_os_str().encode_wide())
+        .chain([0])
+        .collect();
+    let (mut out, mut buffer) = (Vec::new(), vec![0u64; 8 * 1024]);
+    let add = &mut |e: diskpier_core::Entry| {
+        let about = About {
+            id: e.id,
+            created: e.created,
+            written: e.written,
+            size: e.size,
+            space: e.allocated,
+            attributes: e.attributes,
+            names: 0,
+        };
+        out.push(Listed {
+            name: OsString::from_wide(e.name),
+            leads_away: about.is_link() && e.reparse_tag & LEADS_AWAY != 0,
+            about,
+        });
+    };
+    diskpier_core::list(&wide, &mut buffer, add)
+        .map_err(|code| io::Error::from_raw_os_error(code as i32))?;
+    Ok(out)
+}
+
+/// Opens a file, a folder or a link itself. Until it's closed, nobody can write to the file
+/// or move it away. Fails if somebody is writing to it.
+pub fn open_to_delete(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(verbatim(path))
+}
+
+pub fn about(file: &File) -> io::Result<About> {
+    // SAFETY: the struct is plain numbers, so all zeroes is valid, and the handle is open.
+    let (ok, info) = unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        let ok = GetFileInformationByHandle(file.as_raw_handle(), &mut info);
+        (ok, info)
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let long = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    let time = |t: FILETIME| long(t.dwHighDateTime, t.dwLowDateTime) as i64;
+    Ok(About {
+        id: long(info.nFileIndexHigh, info.nFileIndexLow),
+        created: time(info.ftCreationTime),
+        written: time(info.ftLastWriteTime),
+        size: long(info.nFileSizeHigh, info.nFileSizeLow),
+        space: 0,
+        attributes: info.dwFileAttributes,
+        names: info.nNumberOfLinks,
+    })
+}
+
+/// Deletes exactly what is open. Its name is free at once, and a folder has to be empty.
+pub fn delete(file: &File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    match set(file, FileDispositionInfoEx, &info) {
+        // Not every kind of drive knows that. Then the name is free once `file` is closed.
+        Err(e)
+            if [
+                ERROR_INVALID_FUNCTION,
+                ERROR_INVALID_PARAMETER,
+                ERROR_NOT_SUPPORTED,
+            ]
+            .contains(&(e.raw_os_error().unwrap_or(0) as u32)) =>
+        {
+            set(
+                file,
+                FileDispositionInfo,
+                &FILE_DISPOSITION_INFO { DeleteFile: 1 },
+            )
+        }
+        done => done,
+    }
+}
+
+/// `info` has to be the struct that belongs to `class`.
+fn set<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> io::Result<()> {
+    let (info, size) = (std::ptr::from_ref(info).cast(), size_of::<T>() as u32);
+    // SAFETY: the handle is open for the whole call, and the size is that of the struct.
+    match unsafe { SetFileInformationByHandle(file.as_raw_handle(), class, info, size) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// `false` if something was put into it meanwhile.
+pub fn delete_folder(folder: &File) -> io::Result<bool> {
+    match patient(|| delete(folder)) {
+        Err(e) if e.raw_os_error() == Some(ERROR_DIR_NOT_EMPTY as i32) => Ok(false),
+        done => done.map(|()| true),
+    }
 }
 
 /// What Windows would let DiskPier do.

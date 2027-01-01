@@ -5,7 +5,8 @@
 //!
 //! The folder is checked again, moved aside in one step, emptied of anything that
 //! belongs to the person, and only then deleted. A note on disk says how far it got and
-//! what stays, so a crash or power cut can be finished or undone.
+//! what stays, and a list says what may go. So a crash or power cut can be finished or
+//! undone, and finishing deletes nothing that was saved or changed in between.
 //!
 //! The space that came back is counted from the files right before they are deleted, and
 //! never taken from a preview.
@@ -14,6 +15,7 @@
 //! [`PRACTICE`].
 
 mod busy;
+mod list;
 mod log;
 mod plan;
 #[cfg(test)]
@@ -38,10 +40,11 @@ use diskpier_core::{
     save::{is_brief, patient, save},
     space, verbatim,
 };
+use list::List;
 pub use log::Entry;
 use log::Line;
 use plan::{CARGO_TAG, Digest, Plan, Space};
-use win::{Identity, Program, hold, identity, move_new};
+use win::{Identity, Program, hold, identity, identity_of, move_new, open_to_delete};
 pub use win::{Rights, rights};
 
 /// Marks a folder that holds made-up projects.
@@ -373,8 +376,10 @@ pub struct Section {
 /// What really happened.
 #[derive(Debug)]
 pub struct Cleared {
-    /// The space that the deleted files took, counted right before they were deleted.
+    /// The space that should come back, counted right before the files were deleted.
     pub bytes: u64,
+    /// The space of deleted files that have another name elsewhere, so it stays in use.
+    pub shared: u64,
     /// What those files added up to. Small and compressed ones take less space.
     pub size: u64,
     /// How much more free space the drive has. Other programs change this all the time.
@@ -412,6 +417,19 @@ pub struct Unfinished {
     digest: Option<Digest>,
     /// What the history will say. Notes from before 0.1.0 don't have it either.
     line: Option<Line>,
+    /// Whether the list of what may go is there, once deleting has begun.
+    listed: bool,
+}
+
+impl Unfinished {
+    /// Whether DiskPier still knows what may be deleted. If not, [`Store::put_back`] or
+    /// [`Store::put_back_rest`] is all that can be done.
+    pub fn can_finish(&self) -> bool {
+        match self.deleting {
+            true => self.listed,
+            false => self.digest.is_some(),
+        }
+    }
 }
 
 /// What an earlier run left behind.
@@ -431,12 +449,18 @@ enum Step {
     /// Before each of the person's own things goes back.
     Returning,
     Returned,
+    /// Before the list of what may go is saved.
+    Listing,
     Deleting,
+    /// Before each file or folder is deleted.
+    Removing,
 }
 
 type Hook<'a> = &'a mut dyn FnMut(Step) -> io::Result<()>;
 
 const LOG: &str = "cleared.jsonl";
+/// How often DiskPier gives back what somebody adds while it is deleting.
+const ROUNDS: usize = 5;
 
 /// What was cleared so far, newest first. `folder` is the one a [`Store`] gets.
 pub fn history(folder: &Path, practice: bool) -> Vec<Entry> {
@@ -501,6 +525,15 @@ impl Store {
     fn note(&self, id: &str) -> PathBuf {
         self.folder.join(format!("{id}.note"))
     }
+    fn list(&self, id: &str) -> PathBuf {
+        self.folder.join(format!("{id}.list"))
+    }
+    /// The note goes first. A list without one means nothing.
+    fn forget(&self, id: &str) -> io::Result<()> {
+        fs::remove_file(self.note(id))?;
+        let _ = fs::remove_file(self.list(id));
+        Ok(())
+    }
 
     /// What is cleared from now on is one entry in the history.
     pub fn begin(&mut self) {
@@ -555,6 +588,7 @@ impl Store {
         let mut gone = Space::default();
         let mut out = Cleared {
             bytes: 0,
+            shared: 0,
             size: 0,
             gained: 0,
             kept: (now.item.kept.iter().filter(still))
@@ -592,7 +626,7 @@ impl Store {
         // The files are gone, whatever this says.
         let after = space(&self.folder).map_or(free, |s| s.free);
         out.gained = after as i64 - free as i64;
-        (out.bytes, out.size) = (gone.split().0, gone.size());
+        ((out.bytes, out.shared), out.size) = (gone.split(), gone.size());
         Ok(out)
     }
 
@@ -623,6 +657,7 @@ impl Store {
             // On disk before anything moves, so none is forgotten after a crash.
             mine: part.plan.stays.clone(),
             digest: Some(part.plan.digest),
+            listed: false,
         };
         self.write(&job)?;
         at(Step::Noted)?;
@@ -653,26 +688,31 @@ impl Store {
         })
     }
 
-    /// Gives back what belongs to the person, then deletes the rest.
-    /// Without an `agreed` part, the digest in the note has to fit what is there. With one,
+    /// Gives back what belongs to the person, then deletes the rest, file by file.
+    /// Without an `agreed` part, the note and the list have to fit what is there. With one,
     /// its space becomes that of what is really deleted.
     fn complete(
         &mut self,
         job: &mut Unfinished,
-        agreed: Option<(&mut Part, &Space)>,
+        mut agreed: Option<(&mut Part, &Space)>,
         at: Hook,
     ) -> io::Result<Vec<PathBuf>> {
         let held = self.holding(&job.id);
+        let other = || io::Error::other("this isn't the folder that was moved here");
         if identity(&held)? != job.identity {
-            return Err(io::Error::other(
-                "this isn't the folder that was moved here",
-            ));
+            return Err(other());
         }
-        if !job.deleting {
+        let list = if job.deleting {
+            List::read(&self.list(&job.id)).ok_or_else(|| {
+                io::Error::other(
+                    "DiskPier can't tell any more what you agreed to, so it deletes nothing else. What is left can be put back",
+                )
+            })?
+        } else {
             // Nothing can add to the folder any more, so this finds everything that was
             // saved since the last check.
             let plan = agreed.as_ref().map(|(part, _)| &part.plan);
-            let (others, digest) = plan::compare(&held, plan, &job.mine)?;
+            let (others, digest, list) = plan::compare(&held, plan, &job.mine)?;
             let changed = job.digest != Some(digest);
             if changed && plan.is_none() {
                 return Err(io::Error::other(
@@ -685,54 +725,56 @@ impl Store {
                 // On disk before the first move, for the same reason.
                 self.write(job)?;
             }
-            // From here on, nothing can put a link in the way of what goes back.
-            let _held = match job.path.parent().filter(|_| !job.mine.is_empty()) {
-                Some(project) => Some(hold_new(project)?),
-                None => None,
-            };
-            for part in &mut job.mine {
-                at(Step::Returning)?;
-                let (from, to) = (held.join(&*part), job.path.join(&*part));
-                // After a crash, some of them are back already.
-                if exists(&from) {
-                    let to = give_back(&from, &to)?;
-                    *part = to
-                        .strip_prefix(&job.path)
-                        .map_err(io::Error::other)?
-                        .to_owned();
-                }
-            }
-            // Without its marker, Cargo's folder wouldn't be recognised next time.
-            let tag = (held.join(CARGO_TAG), job.path.join(CARGO_TAG));
-            if job.kind == Some(Kind::Cargo)
-                && !job.mine.is_empty()
-                && exists(&tag.0)
-                && !exists(&tag.1)
-            {
-                let _held = patient(|| hold(&job.path))?;
-                patient(|| move_new(&tag.0, &tag.1))?;
-            }
-            if let Some((part, gone)) = agreed.filter(|_| changed) {
+            give_back_mine(job, &held, at)?;
+            if let Some((part, gone)) = agreed.as_mut().filter(|_| changed) {
                 part.space = plan::count(job.identity.drive(), &held)?;
                 if let Some(line) = &mut job.line {
                     line.bytes = part.space.after(gone);
                 }
             }
             at(Step::Returned)?;
+            match at(Step::Listing).and_then(|()| list.save(&self.list(&job.id))) {
+                // A full drive is what DiskPier is for. The list in memory is enough to
+                // delete nothing else. After a crash, the rest can only be put back.
+                Err(e) if e.kind() == io::ErrorKind::StorageFull => {
+                    let _ = fs::remove_file(self.list(&job.id));
+                }
+                done => done?,
+            }
             job.deleting = true;
             if let Err(e) = self.write(job) {
                 job.deleting = false;
                 return Err(e);
             }
-        }
+            list
+        };
         at(Step::Deleting)?;
-        // This never follows links, even if one is swapped in while it runs.
-        patient(|| match fs::remove_dir_all(verbatim(&held)) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            done => done,
-        })?;
-        self.record(job);
-        Ok(job.mine.iter().map(|m| job.path.join(m)).collect())
+        for _ in 0..ROUNDS {
+            let top = patient(|| open_to_delete(&held))?;
+            if identity_of(&top)? != job.identity {
+                return Err(other());
+            }
+            let mut others = list::delete(&held, top, &list, &mut || at(Step::Removing))?;
+            if !exists(&held) {
+                self.record(job);
+                return Ok(job.mine.iter().map(|m| job.path.join(m)).collect());
+            }
+            // After a crash, the note knows some that aren't back yet.
+            others.retain(|o| !job.mine.contains(o) || exists(&job.path.join(o)));
+            // Nobody agreed to these, so they go back to where the folder was. What was
+            // agreed to but is something else now wasn't deleted, and doesn't count.
+            let left = others.iter().map(|o| list.space(o)).sum();
+            if let Some((part, _)) = &mut agreed {
+                part.space.leave(left);
+            }
+            if let Some(line) = &mut job.line {
+                line.bytes = line.bytes.saturating_sub(left);
+            }
+            job.mine.extend(others);
+            self.write(job)?;
+            give_back_mine(job, &held, at)?;
+        }
+        Err(io::Error::other("something keeps saving files in it"))
     }
 
     /// Adds a finished clearing to the history, and only then forgets about it. If that
@@ -740,7 +782,7 @@ impl Store {
     fn record(&self, job: &Unfinished) {
         let line = job.line.as_ref();
         if line.is_none_or(|l| log::add(&self.log, l).is_ok()) {
-            let _ = fs::remove_file(self.note(&job.id));
+            let _ = self.forget(&job.id);
         }
     }
 
@@ -755,17 +797,25 @@ impl Store {
             }
             if let Some(id) = name.strip_suffix(".note") {
                 let held = exists(&self.holding(id));
-                let job = fs::read_to_string(self.note(id))
+                let mut job = fs::read_to_string(self.note(id))
                     .ok()
                     .and_then(|t| read_note(id, &t));
+                if let Some(job) = &mut job {
+                    job.listed = List::read(&self.list(id)).is_some();
+                }
                 match job {
                     Some(job) if held => out.jobs.push(job),
                     // It was all deleted, but the history may not say so yet.
                     Some(job) if job.deleting => self.record(&job),
                     // Stopped before the folder was moved, or after it was put back.
-                    Some(_) => fs::remove_file(self.note(id))?,
+                    Some(_) => self.forget(id)?,
                     None => {}
                 }
+            }
+            if let Some(id) = name.strip_suffix(".list")
+                && !exists(&self.note(id))
+            {
+                let _ = fs::remove_file(self.list(id));
             }
         }
         for folder in inside::list(&self.folder.join("holding"))? {
@@ -776,6 +826,13 @@ impl Store {
         Ok(out)
     }
 
+    /// Where the folder is until this is settled.
+    pub fn held(&self, job: &Unfinished) -> PathBuf {
+        self.holding(&job.id)
+    }
+
+    /// Deletes the rest of what the person agreed to. Anything else goes back, and is at the
+    /// end of what this returns.
     pub fn finish(&mut self, mut job: Unfinished) -> io::Result<Vec<PathBuf>> {
         if !self.may_touch(&job.path) {
             return Err(io::Error::other("only practice folders can be cleared"));
@@ -788,13 +845,32 @@ impl Store {
         if job.deleting {
             return Err(io::Error::other("some of it is already deleted"));
         }
+        self.undo(job)
+    }
+
+    /// Puts back what is left of a folder that DiskPier had begun to delete, if it can't be
+    /// finished.
+    pub fn put_back_rest(&mut self, job: &Unfinished) -> io::Result<()> {
+        if !job.deleting || job.can_finish() {
+            return Err(io::Error::other("it can still be finished"));
+        }
+        self.undo(job)
+    }
+
+    fn undo(&self, job: &Unfinished) -> io::Result<()> {
         if !self.may_touch(&job.path) {
             return Err(io::Error::other("only practice folders can be cleared"));
         }
+        let held = self.holding(&job.id);
+        if identity(&held)? != job.identity {
+            return Err(io::Error::other(
+                "this isn't the folder that was moved here",
+            ));
+        }
         let project = job.path.parent().unwrap_or(&job.path);
         let _held = patient(|| hold(project))?;
-        merge(&self.holding(&job.id), &job.path)?;
-        fs::remove_file(self.note(&job.id))
+        merge(&held, &job.path)?;
+        self.forget(&job.id)
     }
 
     /// Written under another name first, so there is never half a note.
@@ -863,7 +939,34 @@ fn read_note(id: &str, text: &str) -> Option<Unfinished> {
         mine: Some(mine).filter(|m| m.iter().all(|m| plain(m)))?,
         digest,
         line,
+        listed: false,
     })
+}
+
+/// Moves the person's own things out of a folder that was moved aside.
+fn give_back_mine(job: &mut Unfinished, held: &Path, at: Hook) -> io::Result<()> {
+    if job.mine.is_empty() {
+        return Ok(());
+    }
+    // From here on, nothing can put a link in the way of what goes back.
+    let _held = job.path.parent().map(hold_new).transpose()?;
+    for part in &mut job.mine {
+        at(Step::Returning)?;
+        let (from, to) = (held.join(&*part), job.path.join(&*part));
+        // After a crash, some of them are back already.
+        if exists(&from) {
+            let to = give_back(&from, &to)?;
+            let inside = to.strip_prefix(&job.path).map_err(io::Error::other)?;
+            *part = inside.to_owned();
+        }
+    }
+    // Without its marker, Cargo's folder wouldn't be recognised next time.
+    let tag = (held.join(CARGO_TAG), job.path.join(CARGO_TAG));
+    if job.kind == Some(Kind::Cargo) && exists(&tag.0) && !exists(&tag.1) {
+        let _held = patient(|| hold(&job.path))?;
+        patient(|| move_new(&tag.0, &tag.1))?;
+    }
+    Ok(())
 }
 
 fn exists(path: &Path) -> bool {

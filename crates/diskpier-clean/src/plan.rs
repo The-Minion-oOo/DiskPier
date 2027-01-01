@@ -5,7 +5,6 @@ use std::{
     fs::{self, Metadata},
     hash::{DefaultHasher, Hash, Hasher},
     io,
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError, mpsc},
     thread,
@@ -13,7 +12,10 @@ use std::{
 
 use diskpier_core::verbatim;
 
-use crate::win::{self, Stat};
+use crate::{
+    list::List,
+    win::{self, About, Stat},
+};
 
 /// Cargo's own marker. It goes back if anything stays, so a note doesn't count on it.
 pub const CARGO_TAG: &str = "CACHEDIR.TAG";
@@ -21,29 +23,16 @@ pub const CARGO_TAG: &str = "CACHEDIR.TAG";
 /// A number for one file or folder as it is now. It changes with the place, the size and
 /// the dates, so nothing that was saved or swapped later passes for it. Another version of
 /// Rust may count differently. Then what was interrupted before can only be put back.
-pub fn mark(inside: &Path, meta: &Metadata) -> u64 {
+fn mark(inside: &Path, about: &About) -> u64 {
     let mut out = DefaultHasher::new();
-    inside.as_os_str().hash(&mut out);
-    meta.creation_time().hash(&mut out);
-    meta.file_attributes().hash_kind(&mut out);
+    // Only what makes something a folder or a link. Programs change the other bits.
+    let kind = (about.is_folder(), about.is_link());
+    (inside.as_os_str(), about.created, kind).hash(&mut out);
     // A folder's date changes with what is in it, and that is checked by itself.
-    if !meta.is_dir() {
-        (meta.len(), meta.last_write_time()).hash(&mut out);
+    if !about.is_folder() {
+        (about.size, about.written).hash(&mut out);
     }
     out.finish()
-}
-
-/// Only what makes something a folder or a link. Programs change the other bits.
-trait HashKind {
-    fn hash_kind(self, to: &mut DefaultHasher);
-}
-
-impl HashKind for u32 {
-    fn hash_kind(self, to: &mut DefaultHasher) {
-        const FOLDER: u32 = 0x10;
-        const LINK: u32 = 0x400;
-        (self & (FOLDER | LINK)).hash(to);
-    }
 }
 
 /// Stands for all files that go, in any order. It fits in a note on disk.
@@ -84,7 +73,7 @@ pub struct Plan {
 
 impl Plan {
     pub fn add(&mut self, inside: &Path, meta: &Metadata) {
-        let mark = mark(inside, meta);
+        let mark = mark(inside, &meta.into());
         self.goes.push(mark);
         if inside != Path::new(CARGO_TAG) {
             self.digest.add(mark);
@@ -107,23 +96,22 @@ impl Plan {
 }
 
 /// Goes through a folder that was moved aside, except for what stays anyway. Returns
-/// what isn't in `plan`, and the digest of the rest.
+/// what isn't in `plan`, and the digest and the list of the rest.
 pub fn compare(
     held: &Path,
     plan: Option<&Plan>,
     stays: &[PathBuf],
-) -> io::Result<(Vec<PathBuf>, Digest)> {
+) -> io::Result<(Vec<PathBuf>, Digest, List)> {
     let stays: HashSet<&Path> = stays.iter().map(PathBuf::as_path).collect();
-    let (mut others, mut digest) = (Vec::new(), Digest::default());
+    let (mut others, mut digest, mut list) = (Vec::new(), Digest::default(), List::default());
     let mut folders = vec![PathBuf::new()];
     while let Some(folder) = folders.pop() {
-        for e in fs::read_dir(verbatim(&held.join(&folder)))? {
-            let e = e?;
-            let (inside, meta) = (folder.join(e.file_name()), e.metadata()?);
+        for e in win::list(&held.join(&folder))? {
+            let inside = folder.join(&e.name);
             if stays.contains(&*inside) {
                 continue;
             }
-            let mark = mark(&inside, &meta);
+            let mark = mark(&inside, &e.about);
             if plan.is_some_and(|p| !p.has(mark)) {
                 others.push(inside);
                 continue;
@@ -131,12 +119,14 @@ pub fn compare(
             if inside != Path::new(CARGO_TAG) {
                 digest.add(mark);
             }
-            if meta.is_dir() && !meta.is_symlink() {
+            list.add(&inside, &e.about);
+            if e.is_real_folder() {
                 folders.push(inside);
             }
         }
     }
-    Ok((others, digest))
+    list.finish();
+    Ok((others, digest, list))
 }
 
 /// How much space files hold. Windows can give one file several names, and its space
@@ -164,6 +154,11 @@ impl Space {
         for (id, (here, stat)) in &other.linked {
             self.linked.entry(*id).or_insert((0, *stat)).0 += here;
         }
+    }
+    /// Takes out a file that wasn't deleted after all.
+    pub fn leave(&mut self, space: u64) {
+        self.single.0 = self.single.0.saturating_sub(space);
+        self.single.1 = self.single.1.saturating_sub(space);
     }
     /// What should come back, and what doesn't because of names elsewhere.
     pub fn split(&self) -> (u64, u64) {

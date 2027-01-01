@@ -50,6 +50,8 @@ pub struct Entry<'a> {
     pub allocated: u64,
     /// When the file was created, in Windows time (100 ns steps since 1601).
     pub created: i64,
+    /// When it was last written to, in the same time.
+    pub written: i64,
     /// Zero when the file system has no file IDs.
     pub id: u64,
 }
@@ -240,6 +242,7 @@ pub fn list(path: &[u16], buffer: &mut [u64], each: &mut dyn FnMut(Entry)) -> Re
                     size: info.EndOfFile.max(0) as u64,
                     allocated: info.AllocationSize.max(0) as u64,
                     created: info.CreationTime,
+                    written: info.LastWriteTime,
                     id: info.FileId as u64,
                 };
                 (entry, info.NextEntryOffset as usize)
@@ -272,6 +275,7 @@ fn list_simple(path: &[u16], each: &mut dyn FnMut(Entry)) -> Result<(), u32> {
             size: meta.file_size(),
             allocated: meta.file_size(),
             created: meta.creation_time() as i64,
+            written: meta.last_write_time() as i64,
             id: 0,
         });
     }

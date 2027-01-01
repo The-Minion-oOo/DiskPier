@@ -19,6 +19,7 @@ use diskpier_core::{Places, verbatim};
 use super::*;
 
 mod git;
+mod recovery;
 mod safety;
 
 const BIG: usize = 2 << 20;
