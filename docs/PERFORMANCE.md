@@ -48,6 +48,23 @@ The single scans varied a lot: 24.6 to 39.8 seconds before, and 17.3 to 25.9 aft
 asks Windows for the running programs once and no longer reads the websites next to the chosen
 folder. The labels come faster because DiskPier asks Git once for all folders of a project.
 
+Later I made clearing safer: before it deletes, DiskPier saves a list of what the preview showed
+and checks each file against it. I compared the code from just before that with the current one,
+in turn and while little else was running:
+
+| What | Before | After |
+| --- | ---: | ---: |
+| Preview of the made-up `node_modules`, 6 times | 136 and 148 ms | 140 and 157 ms |
+| The same with ten more websites in the project | 133 and 146 ms | 132 and 144 ms |
+| The same after removing those ten | 131 and 144 ms | 130 and 143 ms |
+| Clearing 30,000 small files, 9 times | 2.2 to 3.5 s | 2.1 to 3.6 s |
+| Most memory used by that clearing | 11.2 to 12.5 MB | 12.0 to 12.2 MB |
+| Labels of the whole drive, 3 times | 4.8 to 5.8 s | 5.1 to 5.2 s |
+
+Each preview number is the median of six, and there were two rounds. The first preview after
+making the files took 0.3 to 0.9 seconds in both. The list needs 24 bytes for each file or
+folder, so about 0.7 MB for 30,000.
+
 ## Measure it yourself
 
 `cargo bench -p diskpier-clean` makes the websites from the second table in a temporary folder and

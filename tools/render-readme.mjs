@@ -41,7 +41,7 @@ const stand = (d) => {
   const row = (id) => { const n = tree[id]; const verdict = [0, 1, 2].reduce((a, v) => (n.by[v] >= n.by[a] ? v : a), 0); return { id, name: n.name, size: n.size, week: n.week, by: n.by, verdict, more: tree.some((c, i) => i > id && c.parent === id), path: null }; };
   const path = (id) => (id ? (tree[id].parent ? path(tree[id].parent) + "\\" : "C:\\") + tree[id].name : "C:\\");
   const outcome = (id) => { const i = items[id]; return { id, bytes: i.size, kept: i.kept, problem: null }; };
-  const after = (id) => ({ ...outcome(id), kept: items[id].kept.length, parts: [], unfinished: false });
+  const after = (id) => ({ ...outcome(id), shared: 0, kept: items[id].kept.length, parts: [], unfinished: false });
   const bytes = (ids) => ids.reduce((a, id) => a + items[id].size, 0), update = { revision: 1, offer: null, job: null };
   let chosen = [];
   const answers = {

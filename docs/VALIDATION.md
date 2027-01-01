@@ -6,9 +6,9 @@ I checked and what I haven't.
 ## Automated checks
 
 CI on Windows runs rustfmt, Clippy with warnings denied, the Rust tests, the tests for the Ask
-page, the update messages, the result of a clearing and the release files, the documentation link check and the writing
-style check. It also checks the update settings and looks for known vulnerabilities in the
-libraries. It runs on every push and pull request to `main`.
+page, the update messages, the result of a clearing and the release files, the documentation
+link check and the writing style check. It also checks the update settings and looks for known
+vulnerabilities in the libraries. It runs on every push and pull request to `main`.
 
 The Rust tests make small projects in a temporary folder and clear them. They cover:
 
@@ -53,16 +53,27 @@ I used the release build on Windows 11 with made-up projects and checked that:
 - the installer needs no administrator rights, and uninstalling keeps the scans unless you
   choose to delete them.
 
-I also killed the app while it cleared a made-up project of 30,000 files. The first time, nothing
-was deleted yet, and **Put back** returned every file. The second time it had begun to delete, and
-**Finish clearing** deleted the rest. The notes in the folder stayed both times.
+I also ended the app while it cleared made-up projects of 9,000 files, and saved new files in the
+folder before I started it again:
+
+- Before anything was deleted, **Finish clearing** was refused because of the new files, and
+  **Put back** returned every file.
+- After deleting had begun, **Finish clearing** deleted the rest. The new files, one that I had
+  changed and my notes were back in the folder, and the window named them.
+- Without the list of what the preview showed, only **Put back** was offered.
+
+While another program had the saved scan open, a clearing said that it worked and that the new
+sizes weren't saved. After a restart, DiskPier showed no old sizes until the next scan.
 
 I tried the update check in a test build with its own key and a small server on my PC. The
 window offered a newer version and nothing else. DiskPier refused a changed download, one that
 was signed for another version and one from another address. It stopped a running scan before the
 installer started. Closing the window, **Cancel** and loading the page again all ended the
 download, and nothing was installed. An update that was ready during a clearing waited until I
-had closed its result. With the setting off, DiskPier sent no request.
+had closed its result. With the setting off, DiskPier sent no request. A click for an offer that
+another answer had replaced was refused. The next start removed the installer that DiskPier had
+noted and left three folders with similar names alone. The normal build has no key yet. It opened
+as usual, and Settings said that it can't update itself.
 
 I also built an installer from a clean copy of the sources and signed it with a throwaway key
 that has a password. The release check accepted it. It refused the installer without a
@@ -73,7 +84,8 @@ I also cleared build folders of my own projects once with an earlier build. The 
 
 With the current rules, I looked at 120 build folders of my own projects and at my download
 caches without clearing anything. What stays are my notes, finished apps and packages that don't
-match the lock file. All 399 labels on my drive are the same as before I made the checks faster.
+match the lock file. The labels on my drive, 399 then and 401 later, stayed the same when I made the
+checks faster and again when I made clearing safer.
 
 I checked the labels for Gradle and Go in a read-only scan of my own projects and caches. In
 each Gradle `build` folder, `outputs` was on the list of what stays.
