@@ -15,7 +15,7 @@ use std::{
 use diskpier_clean::preview;
 use diskpier_core::Places;
 
-const TIMES: usize = 9;
+const TIMES: usize = 6;
 const PACKAGES: usize = 300;
 const FILES: usize = 20;
 
@@ -67,13 +67,10 @@ fn measure(what: &str, packages: &Path, places: &Places) -> f64 {
             started.elapsed().as_secs_f64() * 1000.0
         })
         .collect();
+    let each: Vec<String> = all.iter().map(|ms| format!("{ms:.1}")).collect();
     all.sort_by(f64::total_cmp);
-    let middle = all[TIMES / 2];
-    println!(
-        "{what:<34} median {middle:6.1} ms   fastest {:6.1}   slowest {:6.1}",
-        all[0],
-        all[TIMES - 1]
-    );
+    let middle = (all[TIMES / 2 - 1] + all[TIMES / 2]) / 2.0;
+    println!("{what:<26} median {middle:6.1} ms of {}", each.join(", "));
     middle
 }
 

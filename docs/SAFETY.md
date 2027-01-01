@@ -138,7 +138,7 @@ didn't fit on a full drive.
 
 - DiskPier tells files apart by the number Windows gives them, their size and their dates. If a
   program changes a file in the holding folder, keeps its size and sets the old date again,
-  DiskPier doesn't notice.
+  DiskPier doesn't notice. Until deleting begins, it goes by size and dates only.
 - Git is asked about the project that is nearest to a cache. Settings that are kept in Git with a
   history in another place, as some tools for dotfiles do, can't be seen from the cache.
 - DiskPier clears folders only on the drive that holds its data, which is
