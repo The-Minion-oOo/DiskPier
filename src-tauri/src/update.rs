@@ -2,7 +2,7 @@
 //! only part of DiskPier that goes online. `offers.rs` keeps track of who agreed to what.
 
 use std::{
-    fmt,
+    env, fmt,
     path::Path,
     sync::{
         Arc,
@@ -194,8 +194,13 @@ fn updater<R: Runtime>(handle: &AppHandle<R>) -> Result<Updater, Error> {
         // It would start again the way it was started now, which can be without a window.
         .restart_after_install(false)
         .installer_arg("/R")
-        // Windows would go on showing the icon of a program that is gone.
-        .on_before_exit(move || tray::hide(&leaving))
+        // The installer is in the temporary folder now, and it starts right after this.
+        .on_before_exit(move || {
+            let (data, name) = (&leaving.state::<App>().data, &leaving.package_info().name);
+            let _ = leftover::locate(&env::temp_dir(), data, name);
+            // Windows would go on showing the icon of a program that is gone.
+            tray::hide(&leaving);
+        })
         .build()
 }
 

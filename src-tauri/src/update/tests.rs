@@ -678,7 +678,6 @@ fn old_installers_are_removed_and_nothing_else() {
         fs::write(path, "x").unwrap();
     };
     put(r"DiskPier-0.2.0-updater-aB3\DiskPier-0.2.0-installer.exe");
-    fs::create_dir(temp.join("DiskPier-0.3.0-updater-x")).unwrap();
     let stays = [
         r"DiskPier-0.4.0-updater-x\notes.txt",
         r"Other-0.2.0-updater-x\Other-0.2.0-installer.exe",
@@ -686,6 +685,8 @@ fn old_installers_are_removed_and_nothing_else() {
         "DiskPier-0.5.0-updater-file",
     ];
     stays.iter().for_each(|f| put(f));
+    // Nothing proves that an empty folder was DiskPier's.
+    fs::create_dir(temp.join("DiskPier-0.3.0-updater-x")).unwrap();
     // DiskPier noted these two when it put them there.
     let data = env::temp_dir().join(format!("diskpier-tidy-data-{}", process::id()));
     fs::create_dir_all(&data).unwrap();
@@ -695,7 +696,8 @@ fn old_installers_are_removed_and_nothing_else() {
     leftover::tidy(&temp, &data, "DiskPier").unwrap();
     fs::remove_dir_all(data).unwrap();
     assert!(stays.iter().all(|f| temp.join(f).exists()));
-    assert_eq!(fs::read_dir(&temp).unwrap().count(), stays.len());
+    assert!(temp.join("DiskPier-0.3.0-updater-x").exists());
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), stays.len() + 1);
     fs::remove_dir_all(temp).unwrap();
 }
 

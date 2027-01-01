@@ -5,11 +5,12 @@
 use std::{
     fs::{self, File, OpenOptions},
     hash::{DefaultHasher, Hasher},
-    io,
+    io::{self, ErrorKind, Read},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
+use diskpier_clean::{delete, identity_of};
 use diskpier_core::save::save;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,17 @@ struct Setup {
     hash: u64,
     /// In seconds since 1970.
     at: i64,
+    /// Not known before the updater has put it there.
+    #[serde(default)]
+    place: Option<Place>,
+}
+
+/// Where it is, and which folder and file that is. A copy has other numbers.
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Place {
+    name: String,
+    folder: String,
+    file: String,
 }
 
 /// How long after the note its folder can have been made, in seconds.
@@ -56,28 +68,44 @@ pub fn note(data: &Path, version: &str, bytes: &[u8], at: i64) -> io::Result<()>
         size: bytes.len() as u64,
         hash: hash(bytes),
         at,
+        place: None,
     });
     write(data, &all)
 }
 
-/// Removes the installers of earlier updates. Without a note, `temp` isn't even looked at.
+/// Right after the updater has put it there, and before it starts. From then on, only that
+/// very file counts.
+pub fn locate(temp: &Path, data: &Path, name: &str) -> io::Result<()> {
+    let mut noted = read(data);
+    let Some(mut setup) = noted.pop_if(|s| s.place.is_none()) else {
+        return Ok(());
+    };
+    let mut fits = Vec::new();
+    for folder in candidates(temp, name, &setup)? {
+        let is_known = |s: &Setup| s.place.as_ref().is_some_and(|p| p.name == folder);
+        if !noted.iter().any(is_known)
+            && let Some(found) = find(temp, name, &setup, &folder, false)?
+        {
+            fits.push(found.place);
+        }
+    }
+    // If there is a copy of it already, nobody can tell them apart later, so both stay.
+    if fits.len() == 1 {
+        setup.place = fits.pop();
+        noted.push(setup);
+    }
+    write(data, &noted)
+}
+
+/// Removes the installers of earlier updates, at most one for each note. Without a note,
+/// `temp` isn't even looked at.
 pub fn tidy(temp: &Path, data: &Path, name: &str) -> io::Result<()> {
     let mut noted = read(data);
     if noted.is_empty() {
         return Ok(());
     }
-    let folders: Vec<_> = fs::read_dir(temp)?.flatten().collect();
-    noted.retain(|setup| {
-        let (start, file) = (
-            format!("{name}-{}-updater-", setup.version),
-            format!("{name}-{}-installer.exe", setup.version),
-        );
-        let mut mine = (folders.iter())
-            .filter(|f| f.file_name().to_string_lossy().starts_with(&start))
-            .map(|f| f.path());
-        // One that is still running can't be removed yet, so its note stays.
-        is_version(&setup.version) && mine.any(|f| remove(&f, &file, setup).is_err())
-    });
+    // One that is still running can't be removed yet, so its note stays.
+    noted.retain(|setup| is_version(&setup.version) && remove(temp, name, setup).is_err());
     match noted.is_empty() {
         true => fs::remove_file(list(data)),
         false => write(data, &noted),
@@ -90,50 +118,125 @@ fn is_version(text: &str) -> bool {
     parts.len() == 3 && parts.iter().all(|p| p.parse::<u32>().is_ok())
 }
 
-/// Removes a folder if it holds the noted installer and nothing else, or nothing at all.
-/// Any other folder stays, and that is no error.
-fn remove(folder: &Path, file: &str, setup: &Setup) -> io::Result<()> {
-    // While it's open, nobody can put another folder or a link in its place.
-    let held = open(folder, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
+/// Names of folders that the updater could have made for it.
+fn candidates(temp: &Path, name: &str, setup: &Setup) -> io::Result<Vec<String>> {
+    let start = format!("{name}-{}-updater-", setup.version);
+    let all = fs::read_dir(temp)?.flatten();
+    let names = all.filter_map(|f| f.file_name().into_string().ok());
+    Ok(names.filter(|n| n.starts_with(&start)).collect())
+}
+
+/// Removes the installer and its folder. Anything that isn't surely it stays, and that is no
+/// error.
+fn remove(temp: &Path, name: &str, setup: &Setup) -> io::Result<()> {
+    let mut folders = candidates(temp, name, setup)?;
+    if let Some(place) = &setup.place {
+        folders.retain(|f| *f == place.name);
+    }
+    let mut found = Vec::new();
+    for folder in &folders {
+        found.extend(find(temp, name, setup, folder, true)?);
+    }
+    if let (Some(place), [], [folder]) = (&setup.place, &found[..], &folders[..]) {
+        return remove_empty(&temp.join(folder), place);
+    }
+    // Without its place, one of two could be somebody's copy.
+    let Ok([one]) = <[Found; 1]>::try_from(found) else {
+        return Ok(());
+    };
+    if setup
+        .place
+        .as_ref()
+        .is_some_and(|place| *place != one.place)
+    {
+        return Ok(());
+    }
+    delete(&one.file)?;
+    drop(one.file);
+    // Fails if there is something in it again.
+    delete(&one.folder)
+}
+
+/// The installer can be gone already, while something still had its folder open.
+fn remove_empty(path: &Path, place: &Place) -> io::Result<()> {
+    let folder = open_to(DELETE, path, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
+    let is_it = identity_of(&folder)?.text() == place.folder;
+    match is_it && fs::read_dir(path)?.next().is_none() {
+        true => delete(&folder),
+        false => Ok(()),
+    }
+}
+
+/// A folder with the noted installer and nothing else. While it's open, nobody can change
+/// either of them.
+struct Found {
+    place: Place,
+    folder: File,
+    file: File,
+}
+
+fn find(
+    temp: &Path,
+    name: &str,
+    setup: &Setup,
+    folder: &str,
+    to_delete: bool,
+) -> io::Result<Option<Found>> {
+    let (path, access) = (temp.join(folder), if to_delete { DELETE } else { 0 });
+    let held = match open_to(access, &path, FILE_SHARE_READ | FILE_SHARE_WRITE) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        held => held?,
+    };
     let about = held.metadata()?;
     let made = (about.creation_time() / 10_000_000) as i64 - 11_644_473_600;
     let in_time = (-1..SOON).contains(&(made - setup.at));
     if !about.is_dir() || is_link(&about) || !in_time {
-        return Ok(());
+        return Ok(None);
     }
-    let inside = fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
-    match &inside[..] {
-        [] => {}
-        [one] if one.file_name() == file => {
-            // Nobody can write to it until it's gone.
-            let mut open = open(&one.path(), FILE_SHARE_READ | FILE_SHARE_DELETE)?;
-            let about = open.metadata()?;
-            if !about.is_file() || is_link(&about) || about.len() != setup.size {
-                return Ok(());
-            }
-            let mut bytes = Vec::with_capacity(setup.size as usize);
-            io::Read::read_to_end(&mut open, &mut bytes)?;
-            if hash(&bytes) != setup.hash {
-                return Ok(());
-            }
-            fs::remove_file(one.path())?;
-        }
-        _ => return Ok(()),
+    let inside = fs::read_dir(&path)?.collect::<io::Result<Vec<_>>>()?;
+    let wanted = format!("{name}-{}-installer.exe", setup.version);
+    let [one] = &inside[..] else {
+        return Ok(None);
+    };
+    if one.file_name() != *wanted {
+        return Ok(None);
     }
-    drop(held);
-    // Fails if there is something in it again.
-    fs::remove_dir(folder)
+    let mut file = open_to(access, &one.path(), FILE_SHARE_READ)?;
+    let about = file.metadata()?;
+    if !about.is_file() || is_link(&about) || about.len() != setup.size {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(setup.size as usize);
+    file.read_to_end(&mut bytes)?;
+    if hash(&bytes) != setup.hash {
+        return Ok(None);
+    }
+    let place = Place {
+        name: folder.to_owned(),
+        folder: identity_of(&held)?.text(),
+        file: identity_of(&file)?.text(),
+    };
+    Ok(Some(Found {
+        place,
+        folder: held,
+        file,
+    }))
 }
 
 const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_WRITE: u32 = 2;
-const FILE_SHARE_DELETE: u32 = 4;
 
-/// Opens a file or a folder itself, and not what a link there leads to.
-fn open(path: &Path, share: u32) -> io::Result<File> {
+const DELETE: u32 = 0x0001_0000;
+
+/// Opens a file or a folder itself for reading, and not what a link there leads to. `more` is
+/// what else it's for.
+fn open_to(more: u32, path: &Path, share: u32) -> io::Result<File> {
+    const GENERIC_READ: u32 = 0x8000_0000;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    (OpenOptions::new().read(true).share_mode(share))
+    OpenOptions::new()
+        .access_mode(GENERIC_READ | more)
+        .share_mode(share)
         .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
         .open(path)
 }
@@ -147,6 +250,10 @@ fn is_link(about: &fs::Metadata) -> bool {
 mod tests {
     use super::*;
     use std::{collections::BTreeMap, env, process, process::Command};
+
+    fn open(path: &Path, share: u32) -> io::Result<File> {
+        open_to(0, path, share)
+    }
 
     /// A made-up temporary folder, and one for DiskPier's own data.
     struct Lab(PathBuf);
@@ -307,5 +414,175 @@ mod tests {
         assert!(link.exists() && inner.exists());
         fs::remove_dir(link).unwrap();
         fs::remove_dir(inner).unwrap();
+    }
+
+    const COPY: &str = r"temp\DiskPier-0.2.0-updater-backup\DiskPier-0.2.0-installer.exe";
+    const EMPTY: &str = r"temp\DiskPier-0.2.0-updater-empty";
+
+    impl Lab {
+        fn locate(&self) {
+            locate(&self.0.join("temp"), &self.0.join("data"), "DiskPier").unwrap();
+        }
+        /// As it is when the installer starts.
+        fn update(&self, version: &str, folder: &str) -> PathBuf {
+            self.note(version, "the installer");
+            let file = format!(r"temp\{folder}\DiskPier-{version}-installer.exe");
+            self.put(&file, "the installer");
+            self.locate();
+            self.0.join(file)
+        }
+        fn notes(&self) -> usize {
+            read(&self.0.join("data")).len()
+        }
+    }
+
+    #[test]
+    fn one_note_removes_only_the_installer_it_is_about() {
+        // Somebody copied it after the update, or before DiskPier looked.
+        for (copied_early, located) in [(false, true), (true, true), (true, false)] {
+            let lab = Lab::new(&format!("copy-{copied_early}-{located}"));
+            lab.note("0.2.0", "the installer");
+            lab.put(SETUP, "the installer");
+            if copied_early {
+                lab.put(COPY, "the installer");
+            }
+            if located {
+                lab.locate();
+            }
+            lab.put(COPY, "the installer");
+            fs::create_dir(lab.0.join(EMPTY)).unwrap();
+            lab.tidy();
+            assert!(lab.0.join(COPY).exists() && lab.0.join(EMPTY).exists());
+            // With two that fit, nobody knows which one is DiskPier's.
+            assert_eq!(lab.0.join(SETUP).exists(), copied_early);
+            assert_eq!(lab.notes(), 0);
+            lab.tidy();
+            assert!(lab.0.join(COPY).exists() && lab.0.join(EMPTY).exists());
+        }
+    }
+
+    #[test]
+    fn a_copy_never_takes_the_place_of_the_installer() {
+        let lab = Lab::new("gone");
+        let real = lab.update("0.2.0", "DiskPier-0.2.0-updater-aB3xYz");
+        lab.put(COPY, "the installer");
+        fs::remove_dir_all(real.parent().unwrap()).unwrap();
+        lab.tidy();
+        assert!(lab.0.join(COPY).exists());
+
+        // The same place and bytes, but another file or folder.
+        for folder_too in [false, true] {
+            let lab = Lab::new("same-place");
+            let real = lab.update("0.2.0", "DiskPier-0.2.0-updater-aB3xYz");
+            let aside = lab.0.join(r"mine\old");
+            match folder_too {
+                true => fs::rename(real.parent().unwrap(), aside).unwrap(),
+                false => fs::rename(&real, aside).unwrap(),
+            }
+            lab.put(SETUP, "the installer");
+            let before = lab.all();
+            lab.tidy();
+            assert_eq!(lab.all(), before);
+            assert_eq!(lab.notes(), 0);
+        }
+    }
+
+    #[test]
+    fn an_empty_folder_goes_only_if_it_was_the_installers() {
+        let lab = Lab::new("empty");
+        let real = lab.update("0.2.0", "DiskPier-0.2.0-updater-aB3xYz");
+        fs::create_dir(lab.0.join(EMPTY)).unwrap();
+        fs::remove_file(&real).unwrap();
+        lab.tidy();
+        assert!(!real.parent().unwrap().exists() && lab.0.join(EMPTY).exists());
+
+        // Nothing says that this one was DiskPier's.
+        let lab = Lab::new("only-empty");
+        lab.note("0.2.0", "the installer");
+        fs::create_dir(lab.0.join(EMPTY)).unwrap();
+        lab.tidy();
+        assert!(lab.0.join(EMPTY).exists());
+    }
+
+    #[test]
+    fn a_locked_installer_goes_later_and_alone() {
+        let lab = Lab::new("locked");
+        let real = lab.update("0.2.0", "DiskPier-0.2.0-updater-aB3xYz");
+        lab.put(COPY, "the installer");
+        let running = open(&real, FILE_SHARE_READ).unwrap();
+        lab.tidy();
+        assert!(real.exists() && lab.notes() == 1);
+        drop(running);
+        lab.tidy();
+        assert!(!real.exists() && lab.0.join(COPY).exists() && lab.notes() == 0);
+
+        // Without its place, one that can't be read could be either of them.
+        let lab = Lab::new("locked-two");
+        lab.note("0.2.0", "the installer");
+        lab.put(SETUP, "the installer");
+        lab.put(COPY, "the installer");
+        let running = open(&lab.0.join(SETUP), 0).unwrap();
+        lab.tidy();
+        assert!(lab.0.join(SETUP).exists() && lab.0.join(COPY).exists());
+        drop(running);
+    }
+
+    #[test]
+    fn each_of_several_notes_removes_its_own() {
+        let lab = Lab::new("several");
+        // The first try of the same version didn't start.
+        let all = [
+            lab.update("0.2.0", "DiskPier-0.2.0-updater-first"),
+            lab.update("0.2.0", "DiskPier-0.2.0-updater-second"),
+            lab.update("0.3.0", "DiskPier-0.3.0-updater-third"),
+        ];
+        assert_eq!(lab.notes(), 3);
+        lab.put(COPY, "the installer");
+        lab.tidy();
+        assert!(all.iter().all(|f| !f.parent().unwrap().exists()));
+        assert!(lab.0.join(COPY).exists() && lab.notes() == 0);
+    }
+
+    #[test]
+    fn a_located_installer_with_company_or_changes_stays() {
+        type Change = fn(&Path);
+        let changes: [Change; 3] = [
+            |real| fs::write(real.with_file_name("notes.txt"), "my notes").unwrap(),
+            |real| fs::write(real, "THE INSTALLER").unwrap(),
+            |real| {
+                // A link where the folder was leads to somebody's folder that looks the same.
+                let (folder, mine) = (real.parent().unwrap(), r"..\..\mine\moved");
+                let mine = folder.join(mine);
+                fs::rename(folder, folder.join(r"..\..\mine\moved")).unwrap();
+                let made = Command::new("cmd")
+                    .args(["/c", "mklink", "/J"])
+                    .args([folder, &mine])
+                    .output();
+                assert!(made.unwrap().status.success());
+            },
+        ];
+        for (n, change) in changes.iter().enumerate() {
+            let lab = Lab::new(&format!("changed-{n}"));
+            let real = lab.update("0.2.0", "DiskPier-0.2.0-updater-aB3xYz");
+            change(&real);
+            let before = lab.all();
+            lab.tidy();
+            assert_eq!(lab.all(), before, "{n}");
+            let _ = fs::remove_dir(real.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_damaged_place_removes_nothing() {
+        let lab = Lab::new("damaged");
+        for damage in ["\"folder\":\"", "\"file\":\"", "\"name\":\""] {
+            let real = lab.update("0.2.0", "DiskPier-0.2.0-updater-aB3xYz");
+            let file = list(&lab.0.join("data"));
+            let text = fs::read_to_string(&file).unwrap();
+            fs::write(&file, text.replace(damage, &format!("{damage}0"))).unwrap();
+            lab.tidy();
+            assert!(real.exists() && lab.notes() == 0, "{damage}");
+            fs::remove_dir_all(real.parent().unwrap()).unwrap();
+        }
     }
 }

@@ -44,8 +44,9 @@ use list::{CARGO_TAG, Digest, List};
 pub use log::Entry;
 use log::Line;
 use plan::{Plan, Space};
-use win::{Identity, Program, hold, identity, identity_of, move_new, open_to_delete};
-pub use win::{Rights, rights};
+pub use win::Identity;
+use win::{Program, hold, identity, move_new, open_to_delete};
+pub use win::{Rights, delete, identity_of, rights};
 
 /// Marks a folder that holds made-up projects.
 pub const PRACTICE: &str = ".diskpier-practice";
