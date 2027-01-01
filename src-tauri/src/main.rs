@@ -139,6 +139,19 @@ impl App {
         *self.results.write().unwrap() = results;
     }
 
+    /// The only drive that folders can be cleared on, because they are first moved to
+    /// DiskPier's own folder.
+    fn clears(&self) -> Option<char> {
+        let first = self.data.to_str()?.chars().next()?;
+        Some(first.to_ascii_uppercase())
+    }
+
+    /// Before anything on a drive is deleted or put back.
+    fn doubt(&self, drive: char) -> Answer<()> {
+        Results::doubt(&scanning::results_file(&self.data, drive))
+            .map_err(|e| format!("Nothing was touched, because DiskPier can't save anything: {e}"))
+    }
+
     /// Reads the last scan again if it was forgotten.
     fn recall(&self) {
         if self.results.read().unwrap().is_none() {
@@ -173,8 +186,7 @@ struct Start<'a> {
     settings: Settings,
     drive: char,
     drives: Vec<char>,
-    /// The only drive that folders can be cleared on, because they are first moved to
-    /// DiskPier's own folder.
+    /// The only drive that folders can be cleared on.
     clears: Option<char>,
     startup: bool,
     /// Only made-up projects can be cleared.
@@ -199,9 +211,7 @@ fn start(handle: AppHandle, app: State<App>) -> Answer<tauri::ipc::Response> {
         settings: app.settings(),
         drive: app.drive(),
         drives: drives(),
-        clears: (app.data.to_str())
-            .and_then(|d| d.chars().next())
-            .map(|d| d.to_ascii_uppercase()),
+        clears: app.clears(),
         startup: startup::is_on(),
         practice: app.clearing.practice,
         first: app.first.lock().unwrap().take(),
@@ -246,10 +256,12 @@ fn show(
     item: Option<usize>,
     folder: Option<usize>,
     lost: Option<usize>,
+    job: Option<usize>,
 ) -> Answer<()> {
-    let path = match lost {
-        Some(n) => app.clearing.lost(n),
-        None => app.with(at.unwrap_or_default(), |r| {
+    let path = match (lost, job) {
+        (Some(n), _) => app.clearing.lost(n),
+        (_, Some(n)) => app.clearing.held(n),
+        _ => app.with(at.unwrap_or_default(), |r| {
             Ok(item.map_or_else(|| r.folder_path(folder?), |i| r.item_path(i)))
         })?,
     };
@@ -317,6 +329,8 @@ struct Cleared {
     free: u64,
     /// How much more free space there is. Other programs change this all the time.
     gained: i64,
+    /// Why the new sizes couldn't be saved. What was cleared is gone either way.
+    unsaved: Option<String>,
 }
 
 /// Exists while files are being moved or deleted. A window closed meanwhile only
@@ -354,30 +368,27 @@ fn clear(
     let control = app.clearing.control(dialog);
     app.clearing.show(dialog, &control);
     let _alone = app.alone()?;
+    app.doubt(app.drive())?;
     let _deleting = Deleting::start(handle);
     let free = |drive| space(format!("{drive}:\\").as_ref()).map_or(0, |s| s.free);
     let before = free(app.drive());
     let (at, outcomes) = (app.clearing).clear(token, &control, |n| drop(progress.send(n)))?;
-    let gone: Vec<(usize, Option<u64>)> = outcomes
-        .iter()
-        .filter(|o| o.problem.is_none() || o.bytes > 0)
-        .map(|o| (o.id, o.problem.as_ref().map(|_| o.bytes)))
-        .collect();
-    // The clearing itself worked, so nothing from here on is worth an error.
-    app.recall();
-    let free = match app.results.write().unwrap().as_mut() {
-        Some(results) if results.summary.at == at => {
-            let drive = results.summary.drive;
-            results.cleared(&gone, free(drive));
-            let _ = results.save(&scanning::results_file(&app.data, drive));
-            results.summary.free
-        }
-        _ => free(app.drive()),
-    };
+    // What was cleared is gone, whatever happens from here on. So nothing is an error.
+    let (mut now, mut unsaved) = (free(app.drive()), None);
+    if let Some(results) = app.results.write().unwrap().as_mut()
+        && results.summary.at == at
+    {
+        let drive = results.summary.drive;
+        now = free(drive);
+        unsaved = clearing::take_off(&outcomes, results, now, |r| {
+            r.save(&scanning::results_file(&app.data, drive))
+        });
+    }
     json(&Cleared {
         outcomes,
-        free,
-        gained: free as i64 - before as i64,
+        free: now,
+        gained: now as i64 - before as i64,
+        unsaved,
     })
 }
 
@@ -405,10 +416,13 @@ fn leftovers(app: State<App>, dialog: u64) -> Answer<tauri::ipc::Response> {
 }
 
 #[tauri::command(async)]
-fn settle(handle: AppHandle, app: State<App>, undo: bool, dialog: u64) -> Answer<()> {
+fn settle(handle: AppHandle, app: State<App>, undo: bool, dialog: u64) -> Answer<Vec<PathBuf>> {
     let control = app.clearing.control(dialog);
     app.clearing.show(dialog, &control);
     let _alone = app.alone()?;
+    if let Some(drive) = app.clears() {
+        app.doubt(drive)?;
+    }
     let _deleting = Deleting::start(handle);
     app.clearing.settle(undo)
 }

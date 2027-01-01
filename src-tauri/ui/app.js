@@ -291,14 +291,16 @@ const clear = async () => {
   try { got = await invoke("clear", { token, dialog, progress: news }); } catch (e) { again = true; return failure(e); }
   busy = "";
   again = true;
-  const ok = got.outcomes.filter((o) => !o.problem), half = got.outcomes.filter((o) => o.problem && (o.parts.length || o.unfinished)), no = got.outcomes.filter((o) => o.problem && !half.includes(o));
-  const kept = sum([...ok, ...half], (o) => o.kept), all = sum(got.outcomes, (o) => o.bytes), open = half.some((o) => o.unfinished);
+  const { whole, half, alone, bytes, shared, open } = Result.sort(got.outcomes);
+  const kept = sum([...whole, ...half], (o) => o.kept);
   // What was deleted is counted from the files. The free space is what Windows says, and
   // everything else on the PC changes that too.
-  const other = Math.abs(got.gained - all) > Math.max(50 * MB, all / 20);
-  modal(h`<div class="in"><h2 id="dialog-title">${ok.length || all ? `Cleared ${size(all)}` : open ? "Clearing stopped partway" : "Nothing was cleared"}</h2><p class="mute">${S.drive}: now has ${size(got.free)} free.${other && ` That is ${size(got.gained)} ${got.gained < 0 ? "less" : "more"} than before, because other programs use the drive too.`}${got.outcomes.length < n && ` You stopped it, so ${count(n - got.outcomes.length, "folder was", "folders were")} left alone.`}</p>
+  const other = Math.abs(got.gained - bytes) > Math.max(50 * MB, bytes / 20);
+  modal(h`<div class="in"><h2 id="dialog-title">${Result.title(got.outcomes, size)}</h2><p class="mute">${S.drive}: now has ${size(got.free)} free.${other && ` That is ${size(got.gained)} ${got.gained < 0 ? "less" : "more"} than before, because other programs use the drive too.`}${got.outcomes.length < n && ` You stopped it, so ${count(n - got.outcomes.length, "folder was", "folders were")} left alone.`}</p>
+${shared > 0 && h`<p style="margin-top:10px">${size(shared)} of what was deleted is still used elsewhere under another name, so that space isn't free.</p>`}
+${got.unsaved && h`<p style="margin-top:10px"><b>The new sizes couldn't be saved.</b> ${got.unsaved} What was cleared is gone either way. DiskPier scans again once you close this.</p>`}
 ${kept > 0 && h`<p style="margin-top:10px">${count(kept, "thing", "things")} of yours stayed where ${kept === 1 ? "it was" : "they were"}.</p>`}
-${ok.length > 0 && h`<h3>Deleted</h3>${groups(ok)}`}${half.length > 0 && h`<h3>Only partly deleted</h3>${half.map((o) => h`<div class="group"><span class="path">${pathOf(o)}</span><span class="gb mute">${size(o.bytes)}</span><span class="sm">${o.parts.map((p) => h`${p.name}: ${{ yes: "deleted", no: "still there", partly: "stopped partway" }[p.went]}, ${size(p.bytes)}<br>`)}${o.problem}</span></div>`)}`}${no.length > 0 && h`<h3>Left alone</h3>${skipped(no)}`}</div>
+${whole.length > 0 && h`<h3>Deleted</h3>${groups(whole)}`}${half.length > 0 && h`<h3>Only partly deleted</h3>${half.map((o) => h`<div class="group"><span class="path">${pathOf(o)}</span><span class="gb mute">${size(o.bytes)}</span><span class="sm">${o.parts.map((p) => h`${Result.part(p, size)}<br>`)}${o.problem}</span></div>`)}`}${alone.length > 0 && h`<h3>Left alone</h3>${skipped(alone)}`}</div>
 <div class="acts"><button class="btn pri" data-do="${open ? "settle" : "close"}" autofocus>${open ? "Sort it out" : "Done"}</button></div>`);
   // Behind the dialog, what was cleared is already gone from the lists.
   await refresh("home");
@@ -308,24 +310,26 @@ const settleUp = async () => {
   let left;
   try { left = await invoke("leftovers", { dialog: ++dialog }); } catch (e) { say(String(e)); return false; }
   if (!left.jobs.length && !left.lost.length) return false;
-  const back = left.jobs.some((j) => !j.deleting), late = left.jobs.some((j) => j.deleting);
+  const undo = left.jobs.some((j) => !j.deleting || !j.finish), finish = left.jobs.some((j) => j.finish);
   modal(h`<div class="in"><h2 id="dialog-title">${left.jobs.length ? "A clearing was interrupted" : "DiskPier found something it can't place"}</h2>
-${left.jobs.length > 0 && h`<p>${back && "Nothing has been deleted from folders that can still be put back. "}${late && "Some had begun to be deleted, so those can only be finished. "}Finishing deletes the rest for good. Your own files in them are kept either way.</p>
-${left.jobs.map((j) => h`<div class="group"><span class="path">${j.path}</span><span class="sm">${j.deleting ? "Can only be finished" : "Can be put back"}</span></div>`)}`}
+${left.jobs.length > 0 && h`<p>${finish && "Finishing deletes only what the preview showed. Your own files, and anything that was saved or changed since, go back to where the folder was. "}${undo && "Putting back deletes nothing."}</p>
+${left.jobs.map((j, i) => h`<div class="group"><span class="path">${j.path}</span><button class="btn" data-job="${i}" aria-label="Show what is left of ${j.path} in File Explorer">Show</button><span class="sm">${Result.state(j)}.</span></div>`)}`}
 ${left.lost.length > 0 && h`<h3>Left alone</h3><p>DiskPier moved these aside but has lost its note about them. It never deletes them by itself. Look inside before you decide.</p>${left.lost.map((p, i) => h`<div class="group"><span class="path">${p}</span><button class="btn" data-lost="${i}" aria-label="Show ${p} in File Explorer">Show</button></div>`)}`}</div>
-<div class="acts"><button class="btn" data-do="close" autofocus>${left.jobs.length ? "Later" : "Close"}</button>${back && h`<button class="btn" data-settle="undo">Put back</button>`}${left.jobs.length > 0 && h`<button class="btn pri" data-settle="finish">Finish clearing</button>`}</div>`);
+<div class="acts"><button class="btn" data-do="close" autofocus>${left.jobs.length ? "Later" : "Close"}</button>${undo && h`<button class="btn${!finish && " pri"}" data-settle="undo">Put back</button>`}${finish && h`<button class="btn pri" data-settle="finish">Finish clearing</button>`}</div>`);
   return true;
 };
 const settle = async (undo) => {
   busy = "clear";
   modal(h`<div class="in"><h2 id="dialog-title">${undo ? "Putting folders back" : "Finishing"}</h2><div class="meter wait" style="margin-top:14px"><i></i></div></div>`);
-  let problem;
-  try { await invoke("settle", { undo, dialog }); } catch (e) { problem = e; }
+  let problem, kept = [];
+  try { kept = await invoke("settle", { undo, dialog }); } catch (e) { problem = e; }
   busy = "";
   again = true;
   ({ cleared } = await invoke("start"));
   if (problem) return failure(problem);
-  if (!(await settleUp())) { $("#dialog").close(); say(undo ? "The folders are back where they were." : "The clearing is finished."); }
+  if (await settleUp()) return;
+  if (!kept.length) { $("#dialog").close(); return say(undo ? "The folders are back where they were." : "The clearing is finished."); }
+  modal(h`<div class="in"><h2 id="dialog-title">The clearing is finished</h2><p>These stayed. They are yours, or were saved or changed after the preview.</p>${kept.slice(0, 20).map((p) => h`<div class="group"><span class="path">${p}</span></div>`)}${kept.length > 20 && h`<p class="mute">And ${kept.length - 20} more.</p>`}</div><div class="acts"><button class="btn pri" data-do="close" autofocus>Done</button></div>`);
 };
 const halt = () => {
   halted = true;
@@ -815,6 +819,7 @@ document.addEventListener("click", async (e) => {
   else if (d.why) { const id = +d.why; why.has(id) ? why.delete(id) : why.add(id); draw(`[data-why="${id}"]`); }
   else if (d.show) ask("show", { item: +d.show });
   else if (d.lost) ask("show", { lost: +d.lost });
+  else if (d.job) ask("show", { job: +d.job });
   else if (d.open) ask("show", { folder: +d.open });
   else if (d.layout) { layout = d.layout; found = null; query = ""; draw(`[data-layout="${d.layout}"]`); }
   else if (d.folder && !found) { const id = +d.folder; if (open.has(id)) open.delete(id); else if (await inside(id)) open.add(id); draw(`[data-folder="${id}"]`); }

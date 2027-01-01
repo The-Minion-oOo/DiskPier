@@ -3,7 +3,7 @@
 //! once. `diskpier-clean` checks each of them again right before it touches it.
 
 use std::{
-    env,
+    env, io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, Weak,
@@ -18,6 +18,8 @@ use diskpier_clean::{
 use diskpier_core::{Control, Places};
 use serde::Serialize;
 
+use crate::results::Results;
+
 /// Set while testing, so that only made-up projects can be cleared.
 const PRACTICE: &str = "DISKPIER_PRACTICE";
 
@@ -27,6 +29,8 @@ pub struct Clearing {
     now: Mutex<Now>,
     tokens: AtomicU64,
     left: Mutex<Vec<Unfinished>>,
+    /// Where those folders are now, in the same order.
+    held: Mutex<Vec<PathBuf>>,
     lost: Mutex<Vec<PathBuf>>,
     /// DiskPier is about to end, so no more folders are begun.
     ended: AtomicBool,
@@ -92,16 +96,46 @@ pub struct Plan {
 #[derive(Serialize)]
 pub struct Outcome {
     pub id: usize,
-    /// The space that its deleted files took, counted right before they were deleted.
-    pub bytes: u64,
+    /// The space that should come back, counted right before the files were deleted.
+    bytes: u64,
+    /// The space of deleted files that are used elsewhere too, so it stays in use.
+    shared: u64,
     /// How many things of the person's own stayed.
     kept: usize,
     /// Only for a download cache of which some parts went and some didn't.
     parts: Vec<Part>,
     /// Why it was left alone, or why it stopped.
-    pub problem: Option<String>,
+    problem: Option<String>,
     /// It stopped partway, so there is something to settle.
     unfinished: bool,
+}
+
+impl Outcome {
+    /// For the last scan: the bytes that went, or `None` if all of it did.
+    fn gone(&self) -> Option<(usize, Option<u64>)> {
+        let some = self.parts.iter().any(|p| matches!(p.went, Went::Yes));
+        match self.problem {
+            None => Some((self.id, None)),
+            Some(_) => some.then_some((self.id, Some(self.bytes + self.shared))),
+        }
+    }
+}
+
+/// Takes what was cleared off the last scan and saves that. If it can't be saved, this says
+/// why. The file is stale then, and nobody reads it again.
+pub fn take_off(
+    outcomes: &[Outcome],
+    results: &mut Results,
+    free: u64,
+    save: impl FnOnce(&Results) -> io::Result<()>,
+) -> Option<String> {
+    let gone: Vec<_> = outcomes.iter().filter_map(Outcome::gone).collect();
+    results.cleared(&gone, free);
+    // Nobody knows yet how much of these is left, so the file stays stale until the next scan.
+    if outcomes.iter().any(|o| o.unfinished) {
+        return None;
+    }
+    save(results).err().map(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -135,7 +169,10 @@ impl Left {
 #[derive(Serialize)]
 struct LeftJob {
     path: PathBuf,
+    /// Some of it is gone.
     deleting: bool,
+    /// Whether DiskPier still knows what may be deleted.
+    finish: bool,
 }
 
 fn outcome(id: usize, path: &Path, done: Result<Cleared, Skip>) -> Outcome {
@@ -145,6 +182,7 @@ fn outcome(id: usize, path: &Path, done: Result<Cleared, Skip>) -> Outcome {
         Ok(done) => Outcome {
             id,
             bytes: done.bytes,
+            shared: done.shared,
             kept: done.kept.len(),
             parts: match done.problem {
                 None => Vec::new(),
@@ -166,6 +204,7 @@ fn outcome(id: usize, path: &Path, done: Result<Cleared, Skip>) -> Outcome {
         Err(e) => Outcome {
             id,
             bytes: 0,
+            shared: 0,
             kept: 0,
             parts: Vec::new(),
             problem: Some(e.to_string()),
@@ -191,7 +230,7 @@ impl Clearing {
             false => Store::new(folder.clone()),
         };
         let store = store.map_err(|e| match e.kind() {
-            std::io::ErrorKind::PermissionDenied if e.raw_os_error().is_none() => e.to_string(),
+            io::ErrorKind::PermissionDenied if e.raw_os_error().is_none() => e.to_string(),
             _ => format!("Clearing isn't available: {e}."),
         });
         Self {
@@ -199,8 +238,9 @@ impl Clearing {
             store: Mutex::new(store),
             now: Mutex::default(),
             tokens: AtomicU64::new(1),
-            left: Mutex::new(Vec::new()),
-            lost: Mutex::new(Vec::new()),
+            left: Mutex::default(),
+            held: Mutex::default(),
+            lost: Mutex::default(),
             ended: AtomicBool::new(false),
             practice,
             running: AtomicBool::new(false),
@@ -385,7 +425,9 @@ impl Clearing {
         let jobs = found.jobs.iter().map(|j| LeftJob {
             path: j.path.clone(),
             deleting: j.deleting,
+            finish: j.can_finish(),
         });
+        *self.held.lock().unwrap() = found.jobs.iter().map(|j| store.held(j)).collect();
         *self.lost.lock().unwrap() = found.lost.clone();
         let left = Left {
             jobs: jobs.collect(),
@@ -395,32 +437,37 @@ impl Clearing {
         Ok(left)
     }
 
+    /// Where an interrupted one is now, by its place in that list.
+    pub fn held(&self, n: usize) -> Option<PathBuf> {
+        self.held.lock().unwrap().get(n).cloned()
+    }
+
     /// A folder without a note, by its place in that list.
     pub fn lost(&self, n: usize) -> Option<PathBuf> {
         self.lost.lock().unwrap().get(n).cloned()
     }
 
-    /// Finishes everything on that list, or puts back what still can be. One that fails
-    /// doesn't keep the others waiting.
-    pub fn settle(&self, undo: bool) -> Result<(), String> {
+    /// Finishes what it can on that list, or puts back what it can. One that fails doesn't
+    /// keep the others waiting. Returns everything that stayed.
+    pub fn settle(&self, undo: bool) -> Result<Vec<PathBuf>, String> {
         let mut store = self.store()?;
         let store = store.as_mut().map_err(|e| e.clone())?;
-        let mut problems = Vec::new();
+        let (mut kept, mut problems) = (Vec::new(), Vec::new());
         for job in std::mem::take(&mut *self.left.lock().unwrap()) {
             let path = job.path.display().to_string();
-            let done = if undo && !job.deleting {
-                store.put_back(&job)
-            } else if undo {
-                Ok(())
-            } else {
-                store.finish(job).map(drop)
+            let done = match (undo, job.deleting, job.can_finish()) {
+                (true, false, _) => store.put_back(&job),
+                (true, true, false) => store.put_back_rest(&job),
+                (false, _, true) => store.finish(job).map(|stayed| kept.extend(stayed)),
+                // It waits for the other button.
+                _ => Ok(()),
             };
             if let Err(e) = done {
                 problems.push(format!("{path}: {e}."));
             }
         }
         match problems.is_empty() {
-            true => Ok(()),
+            true => Ok(kept),
             false => Err(problems.join(" ")),
         }
     }
@@ -434,6 +481,118 @@ impl Clearing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::results::tests::sample;
+    use diskpier_clean::Section;
+
+    /// A cache with two parts. The first one went, and the second one is `how`.
+    fn partly(path: &Path, (bytes, shared): (u64, u64), how: Progress, e: Skip) -> Cleared {
+        let section = |name, progress| Section {
+            path: path.join(name),
+            progress,
+            bytes: 7,
+        };
+        Cleared {
+            bytes,
+            shared,
+            size: bytes + shared,
+            gained: 0,
+            kept: Vec::new(),
+            sections: vec![section("a", Progress::Cleared), section("b", how)],
+            problem: Some(e),
+        }
+    }
+
+    /// The lists go by what was deleted, even if none of the space comes back.
+    #[test]
+    fn what_was_cleared_leaves_the_last_scan() {
+        let (top, whole) = sample("taken-off");
+        let file = top.join("last-scan-X.json");
+        whole.save(&file).unwrap();
+        let fresh = || Results::load(&file).unwrap();
+        let id = (0..).find(|id| fresh().clearable(*id).is_some()).unwrap();
+        let path = fresh().clearable(id).unwrap();
+        let ready = whole.summary.ready;
+        let open = || Skip::Unfinished(io::Error::other("trouble"));
+        let none = Cleared {
+            sections: Vec::new(),
+            problem: None,
+            ..partly(&path, (0, 900), Progress::Cleared, Skip::Open)
+        };
+        // What happened, how much can still be cleared, and whether that is certain.
+        for (done, left, certain) in [
+            (Ok(none), 0, true),
+            (Err(Skip::Open), ready, true),
+            (Err(open()), ready, false),
+            (
+                Ok(partly(&path, (0, 900), Progress::Stopped, Skip::Open)),
+                ready - 900,
+                true,
+            ),
+            (
+                Ok(partly(&path, (500, 0), Progress::Stopped, Skip::Open)),
+                ready - 500,
+                true,
+            ),
+            (
+                Ok(partly(&path, (500, 900), Progress::Stopped, open())),
+                ready - 1400,
+                false,
+            ),
+        ] {
+            let about = format!("{done:?}");
+            let out = [outcome(id, &path, done)];
+            assert_eq!(out[0].unfinished, !certain, "{about}");
+            let mut results = fresh();
+            Results::doubt(&file).unwrap();
+            assert_eq!(take_off(&out, &mut results, 5, |r| r.save(&file)), None);
+            assert_eq!(results.summary.ready, left, "{about}");
+            // The next start shows the same, or scans first.
+            let next = Results::load(&file);
+            assert_eq!(next.is_some(), certain, "{about}");
+            if let Some(next) = next {
+                assert_eq!(
+                    (next.summary.ready, next.summary.free),
+                    (left, 5),
+                    "{about}"
+                );
+            }
+            whole.save(&file).unwrap();
+        }
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_is_told_and_the_clearing_still_counts() {
+        let (top, whole) = sample("unsaved");
+        let file = top.join("last-scan-X.json");
+        whole.save(&file).unwrap();
+        let old = std::fs::read(&file).unwrap();
+        let id = (0..).find(|id| whole.clearable(*id).is_some()).unwrap();
+        let path = whole.clearable(id).unwrap();
+        let some = || partly(&path, (500, 0), Progress::Untouched, Skip::Open);
+        let all = Cleared {
+            problem: None,
+            ..some()
+        };
+        for done in [all, some()] {
+            let mut results = Results::load(&file).unwrap();
+            let before = results.summary.ready;
+            let out = [outcome(id, &path, Ok(done))];
+            Results::doubt(&file).unwrap();
+            let full = |_: &Results| Err(io::ErrorKind::StorageFull.into());
+            let why = take_off(&out, &mut results, 5, full);
+            assert!(why.is_some(), "nobody is told");
+            assert!(out[0].gone().is_some(), "the clearing itself counts");
+            assert!(results.summary.ready < before);
+            assert_eq!(std::fs::read(&file).unwrap(), old);
+            assert!(
+                Results::load(&file).is_none(),
+                "old numbers after a restart"
+            );
+            whole.save(&file).unwrap();
+        }
+        std::fs::remove_dir_all(top).unwrap();
+    }
 
     #[test]
     fn a_word_about_one_dialog_says_nothing_about_another() {

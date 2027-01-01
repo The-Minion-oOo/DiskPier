@@ -57,7 +57,7 @@ pub struct Summary {
     causes: Vec<Cause>,
     /// Bytes added in the last 7 days, going by file dates.
     added: By,
-    ready: u64,
+    pub ready: u64,
     /// The biggest things that can be cleared, as numbers for [`Results::items`].
     top: Vec<Item>,
 }
@@ -135,6 +135,17 @@ pub struct Rows<'a> {
     rows: Vec<Row<'a>>,
     /// Size of what isn't listed: loose files and small folders.
     rest: u64,
+}
+
+/// This file is there while the results can't be trusted.
+fn stale(file: &Path) -> PathBuf {
+    file.with_extension("stale")
+}
+
+fn read(file: &Path) -> Option<Vec<u8>> {
+    // If it can't be told, they can't be trusted either.
+    let trusted = stale(file).try_exists().is_ok_and(|stale| !stale);
+    trusted.then(|| fs::read(file).ok())?
 }
 
 impl Results {
@@ -277,7 +288,17 @@ impl Results {
     pub fn save(&self, file: &Path) -> io::Result<()> {
         save(file, &file.with_extension("tmp"), |out| {
             serde_json::to_writer(out, self).map_err(io::Error::from)
-        })
+        })?;
+        match fs::remove_file(stale(file)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Says on the drive that a file won't be true any more, before that happens. Nobody
+    /// reads it until [`Results::save`] has worked again, even after a crash.
+    pub fn doubt(file: &Path) -> io::Result<()> {
+        fs::File::create(stale(file))?.sync_all()
     }
 
     /// How long the whole scan took, from the start to when it is ready to be saved.
@@ -285,9 +306,9 @@ impl Results {
         self.summary.seconds = time.as_secs_f64();
     }
 
-    /// `None` if there is none yet, or it is damaged or from another version.
+    /// `None` if there is none yet, or it is stale, damaged or from another version.
     pub fn load(file: &Path) -> Option<Self> {
-        let results: Self = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        let results: Self = serde_json::from_slice(&read(file)?).ok()?;
         let whole = results.version == VERSION
             && !results.tree.is_empty()
             && (results.tree.iter().enumerate()).all(|(i, n)| (n.parent as usize) < i.max(1));
@@ -300,7 +321,7 @@ impl Results {
         struct Time {
             at: i64,
         }
-        let time: Time = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        let time: Time = serde_json::from_slice(&read(file)?).ok()?;
         Some(time.at)
     }
 
@@ -426,12 +447,13 @@ impl Results {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use diskpier_core::{Control, Places, history, report, scan, space};
+    use std::os::windows::fs::OpenOptionsExt;
 
     /// A made-up project in a new folder, scanned for real.
-    fn sample(name: &str) -> (PathBuf, Results) {
+    pub fn sample(name: &str) -> (PathBuf, Results) {
         // The temporary folder may have a short name such as `RUNNER~1`, and a scan
         // gives the full one.
         let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
@@ -517,6 +539,37 @@ mod tests {
             fs::write(&file, bad).unwrap();
             assert!(Results::load(&file).is_none());
         }
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    /// After a clearing, the old numbers are wrong. Then the new ones can't be saved.
+    #[test]
+    fn stale_results_are_not_read_until_a_scan_has_saved_new_ones() {
+        let (top, mut results) = sample("stale");
+        let file = top.join("last-scan-X.json");
+        results.save(&file).unwrap();
+        let old = fs::read(&file).unwrap();
+        Results::doubt(&file).unwrap();
+        // The program ends here. The next start finds no results, so it scans.
+        assert!(Results::load(&file).is_none() && Results::time(&file).is_none());
+        assert_eq!(fs::read(&file).unwrap(), old, "the old file is damaged");
+
+        results.summary.free = 5;
+        // The draft's place is taken, so nothing can be written.
+        fs::create_dir(file.with_extension("tmp")).unwrap();
+        assert!(results.save(&file).is_err());
+        fs::remove_dir(file.with_extension("tmp")).unwrap();
+        // Somebody has the old file open, so the new one can't get its name.
+        let open = fs::OpenOptions::new().read(true).share_mode(1).open(&file);
+        assert!(results.save(&file).is_err());
+        drop(open);
+        assert!(!file.with_extension("tmp").exists());
+        assert!(Results::load(&file).is_none() && Results::time(&file).is_none());
+        assert_eq!(fs::read(&file).unwrap(), old, "the old file is damaged");
+
+        results.save(&file).unwrap();
+        assert_eq!(Results::load(&file).unwrap().summary.free, 5);
+        assert!(Results::time(&file).is_some());
         fs::remove_dir_all(top).unwrap();
     }
 

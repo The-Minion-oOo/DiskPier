@@ -21,7 +21,7 @@ known vulnerabilities in the libraries with `cargo deny check advisories`.
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-node --test tools/tests/ask.test.js tools/tests/update.test.js tools/tests/release.test.mjs
+node --test tools/tests/ask.test.js tools/tests/update.test.js tools/tests/result.test.js tools/tests/release.test.mjs
 node tools/check-release.mjs
 node tools/check-docs.mjs
 node tools/check-style.mjs
