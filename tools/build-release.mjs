@@ -1,6 +1,6 @@
 // Builds the app and its installer without your folder names in them. Rust otherwise
 // writes the path of every source file into the program.
-// Usage: node tools/build-release.mjs
+// Usage: node tools/build-release.mjs [options for cargo tauri build]
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -16,7 +16,10 @@ const names = [
 ];
 const flags = names.map(([path, name]) => `--remap-path-prefix=${path}=${name}`);
 const env = { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f") };
-const built = spawnSync("cargo", ["tauri", "build"], { cwd: root, env, stdio: "inherit" });
+// The installer is signed for updates later, on its own. The key has no place in a build that
+// runs the code of every library.
+for (const name of Object.keys(env)) if (/^TAURI_SIGNING_/i.test(name)) delete env[name];
+const built = spawnSync("cargo", ["tauri", "build", ...process.argv.slice(2)], { cwd: root, env, stdio: "inherit" });
 if (built.status !== 0) process.exit(built.status ?? 1);
 
 const program = readFileSync(join(root, "target", "release", "diskpier.exe"));

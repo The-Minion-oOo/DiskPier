@@ -12,15 +12,29 @@ workspace = true
 
 [dependencies]
 diskpier-core = { path = "../diskpier-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
+  "Wdk_Foundation",
+  "Wdk_Storage_FileSystem",
   "Wdk_System_Threading",
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
   "Win32_System_Kernel",
+  "Win32_System_RemoteDesktop",
   "Win32_System_Threading",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_System_Memory"] }
+
+[[bench]]
+name = "preview"
+harness = false

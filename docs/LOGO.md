@@ -99,7 +99,7 @@ taskbar and navy on a light one, and it changes when the taskbar does.
 > I had 200 GB free last week and 40 today. All I did was let a few coding agents work.
 > DiskPier told me it was three worktrees of one app.
 >
-> It runs on Windows 10 and 11, never goes online and is open source.
+> It runs on Windows 10 and 11, has no telemetry and is open source.
 
 There's no download yet, so a post shouldn't promise one. Link to the repository.
 

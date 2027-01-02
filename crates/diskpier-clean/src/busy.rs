@@ -1,17 +1,19 @@
 //! Whether something is using a folder right now.
 
 use std::{
-    collections::HashMap,
-    fs::{self, OpenOptions, TryLockError},
+    fs::{OpenOptions, TryLockError},
     io,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
-use diskpier_core::{inside::Kind, verbatim};
+use diskpier_core::{
+    inside::{Kind, Seen},
+    verbatim,
+};
 
-use crate::win::{self, Program};
+use crate::win::Program;
 
 const READ_ONLY: u32 = 1;
 const SHARING_VIOLATION: i32 = 32;
@@ -23,6 +25,8 @@ pub enum Busy {
     Running(PathBuf),
     /// A program that reads its files as it goes, such as Node, works in this project.
     Working { program: PathBuf, folder: PathBuf },
+    /// The same kind of program, and Windows won't say where it works.
+    Unclear(PathBuf),
     /// A build holds its lock.
     Building,
     /// Something inside changed a moment ago.
@@ -30,7 +34,7 @@ pub enum Busy {
 }
 
 /// Programs that load more of their files while they run, without keeping them open.
-const RUNTIMES: [&str; 13] = [
+pub const RUNTIMES: [&str; 13] = [
     "node", "bun", "deno", "python", "pythonw", "python3", "electron", "ruby", "php", "java",
     "javaw", "dotnet", "msbuild",
 ];
@@ -73,14 +77,8 @@ pub fn tool(kind: Kind, cache: &Path, programs: &[Program]) -> Option<Busy> {
     })
 }
 
-/// Looks at everything inside without changing it. Links are not followed.
-/// `project` is the folder whose programs may need `path`.
-pub fn busy(
-    path: &Path,
-    project: &Path,
-    quiet: Duration,
-    programs: &[Program],
-) -> io::Result<Option<Busy>> {
+/// A running program that uses `path`. `project` is the folder whose programs may need it.
+pub fn program(path: &Path, project: &Path, programs: &[Program]) -> Option<Busy> {
     let lower = |p: &Path| p.to_string_lossy().to_lowercase().replace('/', "\\");
     let (top, around) = (lower(path), lower(project));
     for program in programs {
@@ -89,7 +87,7 @@ pub fn busy(
             .strip_prefix(&*top)
             .is_some_and(|r| r.starts_with('\\'))
         {
-            return Ok(Some(Busy::Running(program.file.clone())));
+            return Some(Busy::Running(program.file.clone()));
         }
         let command = program
             .command
@@ -103,58 +101,54 @@ pub fn busy(
         if mentions(&command, &top)
             || (runtime && (mentions(&command, &around) || mentions(&folder, &around)))
         {
-            return Ok(Some(Busy::Working {
+            return Some(Busy::Working {
                 program: program.file.clone(),
                 folder: project.to_owned(),
-            }));
+            });
+        }
+        if program.unclear && path != project {
+            return Some(Busy::Unclear(program.file.clone()));
         }
     }
-    // Cargo guards its downloads with locks beside `registry`, which holds `path`.
+    None
+}
+
+/// Cargo guards its downloads with locks beside `registry`, which holds `path`.
+pub fn downloading(path: &Path) -> io::Result<bool> {
     for up in path.ancestors().skip(1).take(2) {
         for name in [".package-cache", ".package-cache-mutate"] {
             if held(&up.join(name))? {
-                return Ok(Some(Busy::Building));
+                return Ok(true);
             }
         }
     }
-    let now = SystemTime::now();
-    let mut folders = vec![path.to_owned()];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(verbatim(&folder))? {
-            let entry = entry?;
-            let (meta, path) = (entry.metadata()?, folder.join(entry.file_name()));
-            // A clock set back a little makes a time look like the future. A date far
-            // ahead is just wrong, and would block the folder for good.
-            let recent = |t: io::Result<SystemTime>| {
-                t.is_ok_and(|t| match now.duration_since(t) {
-                    Ok(ago) => ago < quiet,
-                    Err(ahead) => ahead.duration() < quiet.min(DAY),
-                })
-            };
-            if recent(meta.modified()) || recent(meta.created()) {
-                return Ok(Some(Busy::JustChanged(path)));
-            }
-            if meta.is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                folders.push(path);
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().to_lowercase();
-            if name.starts_with(".cargo-") && name.ends_with("lock") && held(&path)? {
-                return Ok(Some(Busy::Building));
-            }
-            let end = name.rsplit_once('.').map_or("", |n| n.1);
-            if matches!(end, "exe" | "dll" | "node" | "pyd")
-                && meta.file_attributes() & READ_ONLY == 0
-                && loaded(&path)
-            {
-                return Ok(Some(Busy::Running(path)));
-            }
-        }
+    Ok(false)
+}
+
+/// Whether one file or folder inside shows that something is using them all.
+pub fn inside(e: &Seen, now: SystemTime, quiet: Duration) -> io::Result<Option<Busy>> {
+    // A clock set back a little makes a time look like the future. A date far
+    // ahead is just wrong, and would block the folder for good.
+    let recent = |t: io::Result<SystemTime>| {
+        t.is_ok_and(|t| match now.duration_since(t) {
+            Ok(ago) => ago < quiet,
+            Err(ahead) => ahead.duration() < quiet.min(DAY),
+        })
+    };
+    if recent(e.meta.modified()) || recent(e.meta.created()) {
+        return Ok(Some(Busy::JustChanged(e.path.to_owned())));
     }
-    Ok(None)
+    if e.link || e.folder {
+        return Ok(None);
+    }
+    if e.name.starts_with(".cargo-") && e.name.ends_with("lock") && held(e.path)? {
+        return Ok(Some(Busy::Building));
+    }
+    let end = e.name.rsplit_once('.').map_or("", |n| n.1);
+    let used = matches!(end, "exe" | "dll" | "node" | "pyd")
+        && e.meta.file_attributes() & READ_ONLY == 0
+        && loaded(e.path);
+    Ok(used.then(|| Busy::Running(e.path.to_owned())))
 }
 
 /// Windows won't open a running program or a loaded part of one for writing.
@@ -183,43 +177,4 @@ fn held(path: &Path) -> io::Result<bool> {
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(e)) => Err(e),
     }
-}
-
-/// Bytes that won't come back, because the same files are also used elsewhere.
-///
-/// Windows tells how many names a file has only once it is open, and a project can hold
-/// a hundred thousand files. Tools share whole packages, so the biggest file in a
-/// folder speaks for the rest. This decides only what is promised, never what is safe.
-pub fn shared(top: &Path) -> io::Result<u64> {
-    let mut seen: HashMap<u64, (u32, u32, u64)> = HashMap::new();
-    let mut folders = vec![top.to_owned()];
-    while let Some(folder) = folders.pop() {
-        let mut files = Vec::new();
-        for entry in fs::read_dir(verbatim(&folder))? {
-            let entry = entry?;
-            let (meta, path) = (entry.metadata()?, folder.join(entry.file_name()));
-            if meta.is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                folders.push(path);
-            } else {
-                files.push((meta.len(), path));
-            }
-        }
-        files.sort_unstable_by_key(|f| std::cmp::Reverse(f.0));
-        for (n, (_, path)) in files.iter().enumerate() {
-            let (id, names, size) = win::names_of(path)?;
-            if names > 1 {
-                seen.entry(id).or_insert((0, names, size)).0 += 1;
-            } else if n == 0 {
-                break;
-            }
-        }
-    }
-    Ok(seen
-        .values()
-        .filter(|(here, names, _)| here < names)
-        .map(|s| s.2)
-        .sum())
 }

@@ -1,7 +1,7 @@
 //! One small file per scan, so the next scan can say what grew.
 //!
-//! This is the only module that writes or deletes. It touches nothing but files
-//! named like `C-1A2B3C4D-1798597200.dph` in the folder it is given.
+//! It deletes old scans again, and nothing but files named like
+//! `C-1A2B3C4D-1798597200.dph` in the folder it is given.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Report, Scan, label::Tree, win::local_offset};
+use crate::{Report, Scan, label::Tree, save, win::local_offset};
 
 /// Folders smaller than this are added to the folder above them.
 const SMALL: u64 = 1 << 20;
@@ -117,14 +117,13 @@ pub fn volume(drive: char, scan: &Scan) -> String {
     format!("{}-{:08X}", drive.to_ascii_uppercase(), scan.volume)
 }
 
-/// Saves a snapshot. It is written under another name first, so a crash can't
-/// leave half a file behind under the real one.
+/// Saves a snapshot.
 pub fn save(folder: &Path, volume: &str, snapshot: &Snapshot) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     let path = folder.join(format!("{volume}-{}.dph", snapshot.at));
-    let draft = path.with_extension("tmp");
-    fs::write(&draft, snapshot.encode())?;
-    fs::rename(&draft, &path)?;
+    // Always the same name, so scans that were cut off don't leave more and more of them.
+    let draft = folder.join(format!("{volume}.tmp"));
+    save::save(&path, &draft, |out| out.write_all(&snapshot.encode()))?;
     Ok(path)
 }
 
@@ -180,11 +179,6 @@ pub fn prune(folder: &Path, volume: &str, now: i64, offset: i64) -> usize {
     removed
 }
 
-/// The saved scan to compare with for "since `start`": the last one before it.
-pub fn before(times: &[i64], start: i64) -> Option<i64> {
-    times.iter().rev().find(|t| **t <= start).copied()
-}
-
 /// What each cause gained or lost over some time.
 #[derive(Debug)]
 pub struct Period {
@@ -214,9 +208,13 @@ pub fn periods(
         (scan.at - i64::from(own) * DAY, Some(own)),
     ]
     .map(|(start, days)| {
-        if let Some(at) = before(&times, start) {
+        // If a saved scan is damaged, the one before it has to do.
+        for at in times.iter().rev().filter(|t| **t <= start).copied() {
             if last.as_ref().is_none_or(|l| l.0 != at) {
-                last = load(folder, volume, at).map(|old| (at, growth(scan, report, &old)));
+                let Some(old) = load(folder, volume, at) else {
+                    continue;
+                };
+                last = Some((at, growth(scan, report, &old)));
             }
             if let Some((at, grown)) = &last {
                 return Some(Period {

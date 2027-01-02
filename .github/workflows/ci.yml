@@ -39,8 +39,10 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace
-      - name: Test the Ask page
-        run: node --test tools/tests/ask.test.js
+      - name: Test the page's rules and the release checks
+        run: node --test tools/tests/ask.test.js tools/tests/update.test.js tools/tests/result.test.js tools/tests/release.test.mjs
+      - name: Check the update settings
+        run: node tools/check-release.mjs
       - name: Check documentation links
         run: node tools/check-docs.mjs
       - name: Check documentation style

@@ -89,11 +89,23 @@ impl Scan {
 pub struct Control {
     stop: AtomicBool,
     folders: AtomicU64,
+    /// How many folders to read at once. `None` lets the PC decide.
+    threads: Option<usize>,
 }
 
 impl Control {
+    /// For scans that run beside others.
+    pub fn with_threads(threads: usize) -> Self {
+        Self {
+            threads: Some(threads.max(1)),
+            ..Self::default()
+        }
+    }
     pub fn stop(&self) {
         self.stop.store(true, Relaxed);
+    }
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Relaxed)
     }
     /// Folders read so far.
     pub fn progress(&self) -> u64 {
@@ -173,6 +185,8 @@ struct Shared<'a> {
     midnights: Vec<i64>,
     /// Only NTFS promises that two files never share a number.
     ntfs: bool,
+    /// The only folder to read in the first one, in lower case.
+    only: Option<String>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -182,6 +196,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Reads every folder under `root` without following links or leaving the drive.
 /// A stopped scan returns [`io::ErrorKind::Interrupted`], never half a result.
 pub fn scan(root: &Path, control: &Control) -> io::Result<Scan> {
+    read_all(root, None, control)
+}
+
+/// Reads one folder, and only the files beside it in the folder that holds it.
+pub(crate) fn scan_one(path: &Path, control: &Control) -> io::Result<Scan> {
+    let (Some(up), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not in a folder",
+        ));
+    };
+    read_all(up, Some(name.to_string_lossy().to_lowercase()), control)
+}
+
+fn read_all(root: &Path, only: Option<String>, control: &Control) -> io::Result<Scan> {
     let started = Instant::now();
     let real = std::fs::canonicalize(root)?;
     if !real.is_dir() {
@@ -206,6 +235,7 @@ pub fn scan(root: &Path, control: &Control) -> io::Result<Scan> {
     let shared = Shared {
         midnights: win::midnights(DAYS),
         ntfs,
+        only,
         state: Mutex::new(state),
         wake: Condvar::new(),
         owners: (0..64).map(|_| Mutex::default()).collect(),
@@ -213,7 +243,10 @@ pub fn scan(root: &Path, control: &Control) -> io::Result<Scan> {
     };
     let cores = thread::available_parallelism().map_or(4, usize::from);
     thread::scope(|s| {
-        for _ in 0..cores.saturating_sub(2).clamp(2, 10) {
+        for _ in 0..control
+            .threads
+            .unwrap_or(cores.saturating_sub(2).clamp(2, 10))
+        {
             s.spawn(|| work(&shared));
         }
     });
@@ -385,9 +418,11 @@ fn read(shared: &Shared, job: Job, buffer: &mut [u64]) -> Found {
         }
         let full = |end: &[u16]| [&base[..], e.name, end].concat();
         if e.attributes & DIRECTORY != 0 {
-            found
-                .children
-                .push((String::from_utf16_lossy(e.name).into(), full(&[])));
+            let name = String::from_utf16_lossy(e.name);
+            let skip = (shared.only.as_ref()).is_some_and(|o| name.to_lowercase() != *o);
+            if job.folder != 0 || !skip {
+                found.children.push((name.into(), full(&[])));
+            }
             return;
         }
         found.marks |= marks::of_file(e.name);

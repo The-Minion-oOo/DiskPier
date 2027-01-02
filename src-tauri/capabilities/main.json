@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "What DiskPier's own page may ask for. It sends numbers from the last scan, never paths. `clear` deletes only what `check` has just approved.",
+  "description": "What DiskPier's own page may ask for. It sends numbers from the last scan, never paths. `clear` deletes only what `check` has just approved, and `install_update` installs only what `look_for_update` found.",
   "windows": ["main"],
   "permissions": [
     "allow-start",
@@ -15,10 +15,15 @@
     "allow-check",
     "allow-clear",
     "allow-stop-clearing",
+    "allow-close-dialog",
     "allow-leftovers",
     "allow-settle",
     "allow-choose-drive",
     "allow-start-with-windows",
-    "allow-project-page"
+    "allow-project-page",
+    "allow-look-for-update",
+    "allow-install-update",
+    "allow-cancel-update",
+    "allow-put-off-update"
   ]
 }

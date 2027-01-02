@@ -13,11 +13,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "check",
         "clear",
         "stop_clearing",
+        "close_dialog",
         "leftovers",
         "settle",
         "choose_drive",
         "start_with_windows",
         "project_page",
+        "look_for_update",
+        "install_update",
+        "cancel_update",
+        "put_off_update",
     ]);
     // Windows looks for its own libraries only in its own folder, so a file with such a
     // name beside DiskPier is not loaded.

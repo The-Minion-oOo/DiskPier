@@ -19,7 +19,7 @@ rebuilt. No telemetry, no account, and no clearing by itself. The boundaries are
 | 4 | Icon by the clock, limits, notifications and start with Windows | Done |
 | 5 | Installer | Done |
 | 6 | More testing on other PCs, then the first release | Next |
-| 7 | Update check, off or on in Settings | Planned |
+| 7 | Update check, on until you turn it off in Settings | Done |
 | 8 | Labels for Gradle, .NET, Go and Cursor worktrees | Done |
 | 9 | Clearing on drives other than the one with DiskPier's data | Idea |
 | 10 | Read-only answers for coding agents, so they can clean up after themselves | Idea |

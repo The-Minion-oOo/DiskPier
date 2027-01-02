@@ -65,9 +65,14 @@ let layout = "list", query = "", found = null, open = new Set([0]), kids = new M
 let scanning = null;     // null, or { folders, labels, stopping }
 let scanRun = null;      // settles when the running scan has ended
 let plan = null;         // what the last check approved
+let keeps = [];          // the long lists of what stays in the folders of that plan
+let dialog = 0;          // goes up with each preview, so Rust knows which one is meant
 let busy = "";           // "check", or "clear" while files are being deleted
 let halted = false;      // Stop was pressed
 let again = false;       // scan once the dialog is closed
+let offered = null;      // the newest thing Rust said about updates
+let updates = false;     // whether this build can update itself
+let page;                // this window's number, for Rust
 
 const TOAST = $("#toast");
 let hushing;
@@ -233,10 +238,11 @@ const moved = (text, done, all) => {
   $("#done").style.width = (done / all) * 100 + "%";
 };
 const byName = (list) => Object.entries(Object.groupBy(list, (o) => items.find((i) => i.id === o.id).name))
-  .map(([name, of]) => [name, of, sum(of, (o) => o.size)]).sort((a, b) => b[2] - a[2]);
+  .map(([name, of]) => [name, of, sum(of, (o) => o.bytes)]).sort((a, b) => b[2] - a[2]);
 const pathOf = (o) => items.find((i) => i.id === o.id).path;
 const flags = (i) => i.warnings.map((w) => h`<span class="flag">${w}</span>`);
-const groups = (list, warn) => byName(list).map(([name, of, all]) => h`<div class="group"><b>${name}</b><b class="gb">${size(all)}</b>${of.map((o) => h`<span class="path">${pathOf(o)}${warn && h` ${flags(items.find((i) => i.id === o.id))}`}</span><span class="gb mute">${size(o.size)}</span>`)}</div>`);
+const more = (kept) => kept.length > 5 && h`<details data-kept><summary>Show all ${kept.length.toLocaleString("en-US")}</summary><span class="path all"></span></details>`;
+const groups = (list, warn) => byName(list).map(([name, of, all]) => h`<div class="group"><b>${name}</b><b class="gb">${size(all)}</b>${of.map((o) => h`<span class="path">${pathOf(o)}${warn && h` ${flags(items.find((i) => i.id === o.id))}`}</span><span class="gb mute">${size(o.bytes)}</span>`)}</div>`);
 const skipped = (list) => list.map((o) => h`<div class="group"><span class="path">${pathOf(o)}</span><span></span><span class="sm">${o.problem}</span></div>`);
 const failure = (e) => { busy = ""; modal(h`<div class="in"><h2 id="dialog-title">That didn't work</h2><p>${String(e)}</p></div><div class="acts"><button class="btn" data-do="close" autofocus>Close</button></div>`); };
 
@@ -244,6 +250,7 @@ const preview = async () => {
   const ids = [...picked], at = S.at;
   plan = null;
   halted = false;
+  dialog++;
   working(`Checking ${folderCount(ids.length)}`, "Nothing is being changed.", 0, ids.length, "Cancel");
   busy = "check";
   if (scanning) {
@@ -257,16 +264,17 @@ const preview = async () => {
   const news = new Channel();
   news.onmessage = (n) => moved(`${n} of ${ids.length} checked. Nothing is being changed.`, n, ids.length);
   let got;
-  try { got = await invoke("check", { at, ids, progress: news }); } catch (e) { return failure(e); }
+  try { got = await invoke("check", { at, ids, dialog, progress: news }); } catch (e) { return failure(e); }
   busy = "";
   if (!got || halted) return $("#dialog").close();
-  const ok = got.found.filter((o) => !o.problem), no = got.found.filter((o) => o.problem), g = sum(ok, (o) => o.size);
-  const kept = ok.filter((o) => o.kept.length), shared = sum(ok, (o) => o.shared);
-  plan = { token: got.token, n: ok.length, size: g };
+  const ok = got.found.filter((o) => !o.problem), no = got.found.filter((o) => o.problem), g = got.bytes;
+  const kept = ok.filter((o) => o.kept.length), { shared } = got;
+  plan = ok.length ? { token: got.token, n: ok.length } : null;
+  keeps = kept.filter((o) => o.kept.length > 5);
   modal(h`<div class="in"><h2 id="dialog-title">${ok.length ? `Clear ${size(g)}?` : "Nothing can be cleared right now"}</h2>
 ${ok.length > 0 && h`<p class="mute">${S.drive}: would have about ${size(S.free + g)} free.</p><p style="margin-top:10px"><b>This can't be undone.</b> These files don't go to the Recycle Bin. They come back when you build or install again, so the next build is slower.</p>${no.length > 0 && h`<p class="mute" style="margin-top:10px">${folderCount(no.length)} will be skipped. The end of this list says why.</p>`}
 <h3>Will be deleted for good</h3>${groups(ok, true)}`}
-${kept.length > 0 && h`<h3>Will stay</h3>${kept.map((o) => h`<div class="group"><span class="path">${pathOf(o)}</span><span></span><span class="sm">${o.kept.slice(0, 5).map((k) => k[0]).join(", ")}${o.kept.length > 5 && ` and ${o.kept.length - 5} more`}</span></div>`)}`}
+${kept.length > 0 && h`<h3>Will stay</h3>${kept.map((o) => h`<div class="group"><span class="path">${pathOf(o)}</span><span></span><span class="sm">${o.kept.slice(0, 5).map((k) => k[0]).join(", ")}${o.kept.length > 5 && ` and ${o.kept.length - 5} more`}${more(o.kept)}</span></div>`)}`}
 ${no.length > 0 && h`<h3>Will be skipped</h3>${skipped(no)}`}
 ${shared > 0 && h`<h3>Good to know</h3><p>${size(shared)} more is shared with other folders, so clearing it frees no space.</p>`}</div>
 <div class="acts"><button class="btn" data-do="close" autofocus>${ok.length ? "Cancel" : "Close"}</button>${ok.length > 0 && h`<button class="btn pri" data-do="clear">Clear ${size(g)}</button>`}</div>`);
@@ -280,45 +288,54 @@ const clear = async () => {
   news.onmessage = (k) => moved(`${k} of ${n} done.`, k, n);
   working("Clearing", `0 of ${n} done.`, 0, n, "Stop after this folder");
   let got;
-  try { got = await invoke("clear", { token, progress: news }); } catch (e) { again = true; return failure(e); }
+  try { got = await invoke("clear", { token, dialog, progress: news }); } catch (e) { again = true; return failure(e); }
   busy = "";
   again = true;
-  const ok = got.outcomes.filter((o) => !o.problem), no = got.outcomes.filter((o) => o.problem), kept = sum(ok, (o) => o.kept.length);
-  modal(h`<div class="in"><h2 id="dialog-title">${ok.length ? `Cleared ${size(sum(ok, (o) => o.size))}` : "Nothing was cleared"}</h2><p class="mute">${S.drive}: now has ${size(got.free)} free.${got.outcomes.length < n && ` You stopped it, so ${count(n - got.outcomes.length, "folder was", "folders were")} left alone.`}</p>
+  const { whole, half, alone, bytes, shared, open } = Result.sort(got.outcomes);
+  const kept = sum([...whole, ...half], (o) => o.kept);
+  // What was deleted is counted from the files. The free space is what Windows says, and
+  // everything else on the PC changes that too.
+  const other = Math.abs(got.gained - bytes) > Math.max(50 * MB, bytes / 20);
+  modal(h`<div class="in"><h2 id="dialog-title">${Result.title(got.outcomes, size)}</h2><p class="mute">${S.drive}: now has ${size(got.free)} free.${other && ` That is ${size(got.gained)} ${got.gained < 0 ? "less" : "more"} than before, because other programs use the drive too.`}${got.outcomes.length < n && ` You stopped it, so ${count(n - got.outcomes.length, "folder was", "folders were")} left alone.`}</p>
+${shared > 0 && h`<p style="margin-top:10px">${size(shared)} of what was deleted is still used elsewhere under another name, so that space isn't free.</p>`}
+${got.unsaved && h`<p style="margin-top:10px"><b>The new sizes couldn't be saved.</b> ${got.unsaved} What was cleared is gone either way. DiskPier scans again once you close this.</p>`}
 ${kept > 0 && h`<p style="margin-top:10px">${count(kept, "thing", "things")} of yours stayed where ${kept === 1 ? "it was" : "they were"}.</p>`}
-${ok.length > 0 && h`<h3>Deleted</h3>${groups(ok)}`}${no.length > 0 && h`<h3>Left alone</h3>${skipped(no)}`}</div>
-<div class="acts"><button class="btn pri" data-do="${no.some((o) => o.unfinished) ? "settle" : "close"}" autofocus>${no.some((o) => o.unfinished) ? "Sort it out" : "Done"}</button></div>`);
+${whole.length > 0 && h`<h3>Deleted</h3>${groups(whole)}`}${half.length > 0 && h`<h3>Only partly deleted</h3>${half.map((o) => h`<div class="group"><span class="path">${pathOf(o)}</span><span class="gb mute">${size(o.bytes)}</span><span class="sm">${o.parts.map((p) => h`${Result.part(p, size)}<br>`)}${o.problem}</span></div>`)}`}${alone.length > 0 && h`<h3>Left alone</h3>${skipped(alone)}`}</div>
+<div class="acts"><button class="btn pri" data-do="${open ? "settle" : "close"}" autofocus>${open ? "Sort it out" : "Done"}</button></div>`);
   // Behind the dialog, what was cleared is already gone from the lists.
   await refresh("home");
 };
 // A clearing that a crash or power cut interrupted.
 const settleUp = async () => {
   let left;
-  try { left = await invoke("leftovers"); } catch (e) { say(String(e)); return false; }
+  try { left = await invoke("leftovers", { dialog: ++dialog }); } catch (e) { say(String(e)); return false; }
   if (!left.jobs.length && !left.lost.length) return false;
-  const back = left.jobs.some((j) => !j.deleting), late = left.jobs.some((j) => j.deleting);
+  const undo = left.jobs.some((j) => !j.deleting || !j.finish), finish = left.jobs.some((j) => j.finish);
   modal(h`<div class="in"><h2 id="dialog-title">${left.jobs.length ? "A clearing was interrupted" : "DiskPier found something it can't place"}</h2>
-${left.jobs.length > 0 && h`<p>${back && "Nothing has been deleted from folders that can still be put back. "}${late && "Some had begun to be deleted, so those can only be finished. "}Finishing deletes the rest for good. Your own files in them are kept either way.</p>
-${left.jobs.map((j) => h`<div class="group"><span class="path">${j.path}</span><span class="sm">${j.deleting ? "Can only be finished" : "Can be put back"}</span></div>`)}`}
+${left.jobs.length > 0 && h`<p>${finish && "Finishing deletes only what the preview showed. Your own files, and anything that was saved or changed since, go back to where the folder was. "}${undo && "Putting back deletes nothing."}</p>
+${left.jobs.map((j, i) => h`<div class="group"><span class="path">${j.path}</span><button class="btn" data-job="${i}" aria-label="Show what is left of ${j.path} in File Explorer">Show</button><span class="sm">${Result.state(j)}.</span></div>`)}`}
 ${left.lost.length > 0 && h`<h3>Left alone</h3><p>DiskPier moved these aside but has lost its note about them. It never deletes them by itself. Look inside before you decide.</p>${left.lost.map((p, i) => h`<div class="group"><span class="path">${p}</span><button class="btn" data-lost="${i}" aria-label="Show ${p} in File Explorer">Show</button></div>`)}`}</div>
-<div class="acts"><button class="btn" data-do="close" autofocus>${left.jobs.length ? "Later" : "Close"}</button>${back && h`<button class="btn" data-settle="undo">Put back</button>`}${left.jobs.length > 0 && h`<button class="btn pri" data-settle="finish">Finish clearing</button>`}</div>`);
+<div class="acts"><button class="btn" data-do="close" autofocus>${left.jobs.length ? "Later" : "Close"}</button>${undo && h`<button class="btn${!finish && " pri"}" data-settle="undo">Put back</button>`}${finish && h`<button class="btn pri" data-settle="finish">Finish clearing</button>`}</div>`);
   return true;
 };
 const settle = async (undo) => {
   busy = "clear";
   modal(h`<div class="in"><h2 id="dialog-title">${undo ? "Putting folders back" : "Finishing"}</h2><div class="meter wait" style="margin-top:14px"><i></i></div></div>`);
-  let problem;
-  try { await invoke("settle", { undo }); } catch (e) { problem = e; }
+  let problem, kept = [];
+  try { kept = await invoke("settle", { undo, dialog }); } catch (e) { problem = e; }
   busy = "";
   again = true;
+  ({ cleared } = await invoke("start"));
   if (problem) return failure(problem);
-  if (!(await settleUp())) { $("#dialog").close(); say(undo ? "The folders are back where they were." : "The clearing is finished."); }
+  if (await settleUp()) return;
+  if (!kept.length) { $("#dialog").close(); return say(undo ? "The folders are back where they were." : "The clearing is finished."); }
+  modal(h`<div class="in"><h2 id="dialog-title">The clearing is finished</h2><p>These stayed. They are yours, or were saved or changed after the preview.</p>${kept.slice(0, 20).map((p) => h`<div class="group"><span class="path">${p}</span></div>`)}${kept.length > 20 && h`<p class="mute">And ${kept.length - 20} more.</p>`}</div><div class="acts"><button class="btn pri" data-do="close" autofocus>Done</button></div>`);
 };
 const halt = () => {
   halted = true;
   const b = $("#dialog [data-do=halt]");
   if (b) { b.ariaDisabled = "true"; b.textContent = "Stopping…"; }
-  invoke("stop_clearing");
+  invoke("stop_clearing", { dialog });
 };
 const refresh = async (to) => {
   const now = await invoke("start");
@@ -362,6 +379,9 @@ $("#dialog").addEventListener("close", (e) => {
   // Escape pressed twice closes any dialog, but not while files are being deleted.
   if (busy) return $("#dialog").showModal();
   plan = null;
+  keeps = [];
+  // Rust keeps a preview, and an update waiting, only while somebody is reading this.
+  invoke("close_dialog", { dialog });
   if (again) { again = false; scan(); }
   // The button that opened it may be gone.
   if (document.activeElement === document.body || e.target.contains(document.activeElement)) $("#main").focus({ preventScroll: true });
@@ -574,13 +594,47 @@ const settingsPage = () => h`<div class="pad"><h1>Settings</h1>
 <div class="set"><div><b>Stay by the clock</b><br><span class="mute sm">Closing the window leaves a small icon beside the clock that watches your limits.</span></div>${toggle('data-set="tray"', "Stay by the clock", settings.tray)}</div>
 <div class="set sub"><div><b>Scan once a day</b><br><span class="mute sm">Only while the window is closed, and never on battery.${!settings.tray && " Needs Stay by the clock."}</span></div>${toggle('data-set="dailyScan"', "Scan once a day", settings.tray && settings.dailyScan, !settings.tray)}</div>
 <div class="set sub"><div><b>Start with Windows</b><br><span class="mute sm">Starts with just the icon, without a window.${!settings.tray && " Needs Stay by the clock."}</span></div>${toggle('data-set="startup"', "Start with Windows", startup, !settings.tray)}</div>
+<div class="set"><div><b>Look for updates</b><br><span class="mute sm">Asks GitHub when you open DiskPier, at most once a day, or after an hour if that failed. Nothing is installed until you choose Update.${!updates && " This build has no update key, so it can't update itself."}</span></div>${toggle('data-set="updates"', "Look for updates", updates && settings.updates, !updates)}</div>
 <div class="set"><div><b>Clearing history</b><br><span class="mute sm">${cleared.length ? h`${size(sum(cleared, (c) => c.bytes))} in all.${cleared.slice(0, 5).map((c) => h`<br>${size(c.bytes)} from ${folderCount(c.places)}, ${when(c.at)}`)}` : "Nothing cleared yet."}</span></div></div>
-<div class="set"><div><b>Privacy</b><br><span class="mute sm">No account, no tracking and no internet connection. Your folder list stays on this PC.</span></div></div>
-${S && h`<div class="set"><div><b>Last scan</b><br><span class="mute sm">${count(S.files, "file", "files")} in ${count(S.folders, "folder", "folders")}, ${when(S.at)}. It took ${count(Math.round(S.seconds), "second", "seconds")}.${S.refused > 0 && ` Windows refused to show ${count(S.refused, "folder", "folders")}.`}</span></div></div>`}
-<div class="set"><div><b>DiskPier ${version}</b><br><span class="mute sm">Free and open source.</span></div><button class="btn" data-do="project">Open the project page</button></div></div>`;
+<div class="set"><div><b>Privacy</b><br><span class="mute sm">No account and no tracking. Your folder list stays on this PC. DiskPier itself only goes online to look for updates.</span></div></div>
+${S && h`<div class="set"><div><b>Last scan</b><br><span class="mute sm">${count(S.files, "file", "files")} in ${count(S.folders, "folder", "folders")}, ${when(S.at)}. It took ${count(Math.round(S.seconds), "second", "seconds")}${S.reading > 0 && `, ${Math.round(S.reading)} of them to read the folders`}.${S.refused > 0 && ` Windows refused to show ${count(S.refused, "folder", "folders")}.`}</span></div></div>`}
+<div class="set"><div><b>DiskPier ${version}</b><br><span class="mute sm">Free and open source.</span></div><div class="two"><button class="btn" data-do="look" ${!updates && new Html("disabled")}>Check for updates</button><button class="btn" data-do="project">Open the project page</button></div></div></div>`;
 const empty = () => h`<div class="empty"><h1>See what filled ${drive}:</h1><p>DiskPier reads folder names, sizes and dates. A scan never changes your files. The first one can take a minute or two.</p>
 <div id="first">${firstScan()}</div></div>`;
 const firstScan = () => scanning ? h`${meter()}<p data-progress>${progress()}</p>${halting()}` : h`<button class="btn pri" data-do="scan">Scan ${drive}:</button>`;
+
+// ---- Updates
+const drawUpdate = (got) => {
+  offered = Update.newest(offered, got);
+  const box = $("#update"), now = Update.banner(offered, version);
+  const text = now ? h`<p>${now.strong && h`<b>${now.strong}</b> `}${now.text}</p>${now.buttons.map(([what, name, main]) => h`<button class="btn${main ? " pri" : ""}" data-do="${what}">${name}</button>`)}`.text : "";
+  // While only the percentage changes, a click on a button must not get lost.
+  const p = box.querySelector("p"), had = [...box.querySelectorAll("button")].map((b) => b.dataset.do).join();
+  if (now && p && !now.strong && had === now.buttons.map(([what]) => what).join()) { p.textContent = now.text; return; }
+  const on = box.contains(document.activeElement);
+  box.innerHTML = text;
+  if (on) (box.querySelector(".pri") ?? box.querySelector("button") ?? $("#main")).focus({ preventScroll: true });
+};
+const look = async (asked) => {
+  try {
+    const { ended, update } = await invoke("look_for_update", { asked });
+    drawUpdate(update);
+    const text = Update.answer(ended, asked, version);
+    if (text) say(text, true);
+  } catch (e) { if (asked) say(String(e)); }
+};
+const update = async () => {
+  const offer = offered?.offer?.id;
+  if (offer == null) return;
+  const progress = new Channel();
+  progress.onmessage = drawUpdate;
+  // DiskPier ends while this waits, unless something goes wrong.
+  try {
+    const { problem, update } = await invoke("install_update", { window: page, offer, progress });
+    drawUpdate(update);
+    say(problem);
+  } catch (e) { say(String(e)); }
+};
 
 // ---- Scanning
 const progress = () => scanning.stopping ? "Stopping…" : scanning.labels ? "Checking what can be rebuilt…" : `Reading folders: ${scanning.folders.toLocaleString("en-US")}`;
@@ -765,6 +819,7 @@ document.addEventListener("click", async (e) => {
   else if (d.why) { const id = +d.why; why.has(id) ? why.delete(id) : why.add(id); draw(`[data-why="${id}"]`); }
   else if (d.show) ask("show", { item: +d.show });
   else if (d.lost) ask("show", { lost: +d.lost });
+  else if (d.job) ask("show", { job: +d.job });
   else if (d.open) ask("show", { folder: +d.open });
   else if (d.layout) { layout = d.layout; found = null; query = ""; draw(`[data-layout="${d.layout}"]`); }
   else if (d.folder && !found) { const id = +d.folder; if (open.has(id)) open.delete(id); else if (await inside(id)) open.add(id); draw(`[data-folder="${id}"]`); }
@@ -775,8 +830,13 @@ document.addEventListener("click", async (e) => {
   else if (d.do === "tray") { settings.tray = true; await save(); draw("#main"); }
   else if (d.do === "daily") { settings.dailyScan = true; await save(); draw("#main"); }
   else if (d.do === "limits") { allLimits = true; draw(`[data-gb="${d.after}"]`); }
-  else if (d.do === "project") ask("project_page");
-  else if (d.do === "wrong") ask("project_page", { wrongLabel: true });
+  else if (d.do === "project") ask("project_page", { page: "project" });
+  else if (d.do === "wrong") ask("project_page", { page: "label" });
+  else if (d.do === "news") ask("project_page", { page: "news" });
+  else if (d.do === "look") { b.ariaDisabled = "true"; await look(true); b.ariaDisabled = null; }
+  else if (d.do === "update") update();
+  else if (d.do === "later") { const got = await ask("put_off_update", { offer: offered.offer.id }); if (got) drawUpdate(got); }
+  else if (d.do === "stop-update") { const got = await ask("cancel_update", { window: page }); if (got) drawUpdate(got); }
   else if (d.do === "scan") scan();
   // The second click of a double-click on Scan again lands on this button.
   else if (d.do === "stop") { if (Date.now() - scanning?.since > 500) stopScan(); }
@@ -785,7 +845,7 @@ document.addEventListener("click", async (e) => {
   else if (d.do === "preview") preview();
   else if (d.do === "clear") clear();
   else if (d.do === "halt") halt();
-  else if (d.do === "settle") settleUp();
+  else if (d.do === "settle") { if (!(await settleUp())) $("#dialog").close(); }
   else if (d.settle) settle(d.settle === "undo");
   else if (d.do === "close") $("#dialog").close();
   else if (d.do === "hush") TOAST.hidden = true;
@@ -800,6 +860,13 @@ document.addEventListener("change", (e) => {
   else if (t.id === "drive") choose(t.value[0]);
   else if (t.id === "when") { settings.scanOnOpen = t.value === "open"; save(); }
 });
+// A long list is only put together when somebody wants to see it.
+document.addEventListener("toggle", (e) => {
+  const all = e.target.matches?.("[data-kept]") && e.target.querySelector(".all");
+  if (!all || all.textContent) return;
+  const o = keeps[[...document.querySelectorAll("#dialog .group:has([data-kept])")].indexOf(e.target.closest(".group"))];
+  all.textContent = o.kept.map(([name, bytes]) => (bytes < MB ? name : `${name}, ${size(bytes)}`)).join("\n");
+}, true);
 document.addEventListener("submit", (e) => { e.preventDefault(); if (e.target.id === "ask") reply($("#question").value); });
 let typing;
 document.addEventListener("input", (e) => {
@@ -871,7 +938,7 @@ new ResizeObserver(drawMap).observe($("#main"));
     $("#main").innerHTML = h`<div class="empty"><h1>DiskPier couldn't start</h1><p class="path">${String(e)}</p></div>`.text;
     return;
   }
-  ({ drive, drives, clears, startup, practice, version, cleared } = start);
+  ({ drive, drives, clears, startup, practice, version, cleared, updates, window: page } = start);
   use(JSON.stringify(start.settings));
   period = settings.period;
   $("#practice").hidden = !practice;
@@ -879,6 +946,8 @@ new ResizeObserver(drawMap).observe($("#main"));
   take(start.summary);
   if (start.first) await go(start.first); else draw();
   drawScan();
+  drawUpdate(start.update);
+  look(false);
   // A clearing left half done comes first. The scan then follows it.
   const wanted = settings.scanOnOpen && S;
   if (await settleUp()) again = wanted; else if (wanted) scan();

@@ -4,9 +4,10 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use diskpier_core::{Agent, DAYS, Report, Scan, Space, Verdict, history::Period};
+use diskpier_core::{Agent, DAYS, Report, Scan, Space, Verdict, history::Period, save::save};
 use serde::{Deserialize, Serialize};
 
 /// Changes whenever the form of the file does, so an old one is never misread.
@@ -35,7 +36,11 @@ pub struct Summary {
     /// When the scan started. It also tells one scan's numbers from another's.
     pub at: i64,
     pub drive: char,
+    /// All of it, and only the part that reads folders. Older files have that one in the
+    /// first place.
     seconds: f64,
+    #[serde(default)]
+    reading: f64,
     total: u64,
     pub free: u64,
     files: u64,
@@ -52,7 +57,7 @@ pub struct Summary {
     causes: Vec<Cause>,
     /// Bytes added in the last 7 days, going by file dates.
     added: By,
-    ready: u64,
+    pub ready: u64,
     /// The biggest things that can be cleared, as numbers for [`Results::items`].
     top: Vec<Item>,
 }
@@ -130,6 +135,17 @@ pub struct Rows<'a> {
     rows: Vec<Row<'a>>,
     /// Size of what isn't listed: loose files and small folders.
     rest: u64,
+}
+
+/// This file is there while the results can't be trusted.
+fn stale(file: &Path) -> PathBuf {
+    file.with_extension("stale")
+}
+
+fn read(file: &Path) -> Option<Vec<u8>> {
+    // If it can't be told, they can't be trusted either.
+    let trusted = stale(file).try_exists().is_ok_and(|stale| !stale);
+    trusted.then(|| fs::read(file).ok())?
 }
 
 impl Results {
@@ -244,6 +260,7 @@ impl Results {
             at: scan.at,
             drive,
             seconds: scan.time.as_secs_f64(),
+            reading: scan.time.as_secs_f64(),
             total: space.total,
             free: space.free,
             files: scan.files,
@@ -267,17 +284,31 @@ impl Results {
         results
     }
 
-    /// Written under another name first, so a crash can't leave half a file.
+    /// The scan before it stays until all of this one is on the drive.
     pub fn save(&self, file: &Path) -> io::Result<()> {
-        let draft = file.with_extension("tmp");
-        let out = io::BufWriter::new(fs::File::create(&draft)?);
-        serde_json::to_writer(out, self)?;
-        fs::rename(draft, file)
+        save(file, &file.with_extension("tmp"), |out| {
+            serde_json::to_writer(out, self).map_err(io::Error::from)
+        })?;
+        match fs::remove_file(stale(file)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
-    /// `None` if there is none yet, or it is damaged or from another version.
+    /// Says on the drive that a file won't be true any more, before that happens. Nobody
+    /// reads it until [`Results::save`] has worked again, even after a crash.
+    pub fn doubt(file: &Path) -> io::Result<()> {
+        fs::File::create(stale(file))?.sync_all()
+    }
+
+    /// How long the whole scan took, from the start to when it is ready to be saved.
+    pub fn took(&mut self, time: Duration) {
+        self.summary.seconds = time.as_secs_f64();
+    }
+
+    /// `None` if there is none yet, or it is stale, damaged or from another version.
     pub fn load(file: &Path) -> Option<Self> {
-        let results: Self = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        let results: Self = serde_json::from_slice(&read(file)?).ok()?;
         let whole = results.version == VERSION
             && !results.tree.is_empty()
             && (results.tree.iter().enumerate()).all(|(i, n)| (n.parent as usize) < i.max(1));
@@ -290,7 +321,7 @@ impl Results {
         struct Time {
             at: i64,
         }
-        let time: Time = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        let time: Time = serde_json::from_slice(&read(file)?).ok()?;
         Some(time.at)
     }
 
@@ -318,16 +349,21 @@ impl Results {
         (item.verdict == 0 && !item.gone).then(|| item.path.clone())
     }
 
-    /// Takes what was cleared off the lists, until the next scan.
-    pub fn cleared(&mut self, ids: &[usize], free: u64) {
-        for id in ids {
+    /// Takes what was cleared off the lists, until the next scan. Each one comes with the
+    /// bytes that went if some of it is still there, and `None` if all of it went.
+    pub fn cleared(&mut self, done: &[(usize, Option<u64>)], free: u64) {
+        for (id, some) in done {
             let Some(item) = self.items.get_mut(*id).filter(|i| !i.gone) else {
                 continue;
             };
-            item.gone = true;
+            let bytes = some.unwrap_or(item.size).min(item.size);
+            item.gone = some.is_none();
+            if !item.gone {
+                item.size -= bytes;
+            }
             if let Some(c) = self.summary.causes.iter_mut().find(|c| c.id == item.cause) {
-                c.size = c.size.saturating_sub(item.size);
-                c.by[0] = c.by[0].saturating_sub(item.size);
+                c.size = c.size.saturating_sub(bytes);
+                c.by[0] = c.by[0].saturating_sub(bytes);
             }
         }
         self.summary.free = free;
@@ -411,12 +447,13 @@ impl Results {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use diskpier_core::{Control, Places, history, report, scan, space};
+    use std::os::windows::fs::OpenOptionsExt;
 
     /// A made-up project in a new folder, scanned for real.
-    fn sample(name: &str) -> (PathBuf, Results) {
+    pub fn sample(name: &str) -> (PathBuf, Results) {
         // The temporary folder may have a short name such as `RUNNER~1`, and a scan
         // gives the full one.
         let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
@@ -505,6 +542,37 @@ mod tests {
         fs::remove_dir_all(top).unwrap();
     }
 
+    /// After a clearing, the old numbers are wrong. Then the new ones can't be saved.
+    #[test]
+    fn stale_results_are_not_read_until_a_scan_has_saved_new_ones() {
+        let (top, mut results) = sample("stale");
+        let file = top.join("last-scan-X.json");
+        results.save(&file).unwrap();
+        let old = fs::read(&file).unwrap();
+        Results::doubt(&file).unwrap();
+        // The program ends here. The next start finds no results, so it scans.
+        assert!(Results::load(&file).is_none() && Results::time(&file).is_none());
+        assert_eq!(fs::read(&file).unwrap(), old, "the old file is damaged");
+
+        results.summary.free = 5;
+        // The draft's place is taken, so nothing can be written.
+        fs::create_dir(file.with_extension("tmp")).unwrap();
+        assert!(results.save(&file).is_err());
+        fs::remove_dir(file.with_extension("tmp")).unwrap();
+        // Somebody has the old file open, so the new one can't get its name.
+        let open = fs::OpenOptions::new().read(true).share_mode(1).open(&file);
+        assert!(results.save(&file).is_err());
+        drop(open);
+        assert!(!file.with_extension("tmp").exists());
+        assert!(Results::load(&file).is_none() && Results::time(&file).is_none());
+        assert_eq!(fs::read(&file).unwrap(), old, "the old file is damaged");
+
+        results.save(&file).unwrap();
+        assert_eq!(Results::load(&file).unwrap().summary.free, 5);
+        assert!(Results::time(&file).is_some());
+        fs::remove_dir_all(top).unwrap();
+    }
+
     #[test]
     fn search_gives_full_paths_and_leaves_out_small_folders() {
         let (top, results) = sample("search");
@@ -532,9 +600,15 @@ mod tests {
         let (size, ready) = (results.items[id].size, results.summary.ready);
         let whole = |r: &Results| r.summary.causes.iter().map(|c| c.size).sum::<u64>();
         let before = whole(&results);
+        // Only a part of it at first.
+        results.cleared(&[(id, Some(1000))], 6);
+        assert_eq!(results.items[id].size, size - 1000);
+        assert_eq!(results.summary.ready, ready - 1000);
+        assert_eq!(whole(&results), before - 1000);
+        assert!(results.clearable(id).is_some());
         // Twice, as if a page asked again.
-        results.cleared(&[id, 9999], 5);
-        results.cleared(&[id], 5);
+        results.cleared(&[(id, None), (9999, None)], 5);
+        results.cleared(&[(id, None)], 5);
         assert!(results.clearable(id).is_none());
         assert!(results.items(None).iter().all(|i| i.id != id));
         assert_eq!(results.summary.ready, ready - size);

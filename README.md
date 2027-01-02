@@ -81,7 +81,7 @@ Every folder gets one of three labels, and **Why?** shows the reasons.
   <tr>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/note.svg" width="28" height="28" alt=""><br><b>Your notes stay</b><br>Did an agent save a screenshot in <code>target</code>? It stays, and the preview names it.</td>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/shield.svg" width="28" height="28" alt=""><br><b>Checked twice</b><br>Each folder is checked again right before it goes. Anything in use is skipped.</td>
-    <td align="center" valign="top" width="33%"><img src="docs/images/icons/undo.svg" width="28" height="28" alt=""><br><b>Safe if it crashes</b><br>After a crash or power cut, you can put the folder back or finish the job.</td>
+    <td align="center" valign="top" width="33%"><img src="docs/images/icons/undo.svg" width="28" height="28" alt=""><br><b>Safe if it crashes</b><br>After a crash or power cut, you can put the folder back or finish the job. Files added since then stay.</td>
   </tr>
 </table>
 
@@ -113,10 +113,10 @@ no cost and nothing to send.
 
 <table>
   <tr>
-    <td align="center" valign="top" width="215"><h3>26 s</h3>to read 4.9 million files</td>
-    <td align="center" valign="top" width="215"><h3>100 MB</h3>of memory with the window open</td>
-    <td align="center" valign="top" width="215"><h3>4.5 MB</h3>of memory by the clock</td>
-    <td align="center" valign="top" width="215"><h3>2.3 MB</h3>installer</td>
+    <td align="center" valign="top" width="215"><h3>19 s</h3>to scan 5 million files</td>
+    <td align="center" valign="top" width="215"><h3>112 MB</h3>of memory with the window open</td>
+    <td align="center" valign="top" width="215"><h3>5.1 MB</h3>of memory by the clock</td>
+    <td align="center" valign="top" width="215"><h3>3.0 MB</h3>installer</td>
   </tr>
 </table>
 
@@ -127,7 +127,7 @@ how I did it.
 
 <table>
   <tr>
-    <td align="center" valign="top" width="33%"><img src="docs/images/icons/offline.svg" width="28" height="28" alt=""><br><b>No connections</b><br>DiskPier itself never goes online. No telemetry, no update check.</td>
+    <td align="center" valign="top" width="33%"><img src="docs/images/icons/offline.svg" width="28" height="28" alt=""><br><b>No telemetry</b><br>DiskPier itself only goes online to look for updates, and you can turn that off.</td>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/user.svg" width="28" height="28" alt=""><br><b>No account</b><br>And no administrator rights either.</td>
     <td align="center" valign="top" width="33%"><img src="docs/images/icons/eye.svg" width="28" height="28" alt=""><br><b>Scans only read</b><br>Names, sizes and dates, plus a few project files such as <code>package.json</code>.</td>
   </tr>
@@ -158,8 +158,8 @@ details, and how to remove it again.
   scan the others.
 - Run on macOS or Linux.
 
-Good to know: Gradle, .NET and other build folders are only **Your call** or **Keep** for
-now. If a folder has the wrong label,
+Good to know: build folders of tools that DiskPier doesn't know are only **Your call** or
+**Keep**. If a folder has the wrong label,
 [tell me about it](https://github.com/The-Minion-oOo/DiskPier/issues/new?template=wrong_label.yml). That helps everyone who
 uses the same tool.
 
@@ -172,6 +172,7 @@ uses the same tool.
 | [Changelog](CHANGELOG.md) | [Performance](docs/PERFORMANCE.md) | [Roadmap](docs/ROADMAP.md) |
 | [Report a vulnerability](SECURITY.md) | [Validation](docs/VALIDATION.md) | [Third-party notices](THIRD_PARTY_NOTICES.md) |
 | | | [Logo and marketing pictures](docs/LOGO.md) |
+| | | [Releasing](docs/RELEASING.md) |
 
 Every picture shows the app's own pages with made-up projects. The notification is drawn.
 
